@@ -65,6 +65,9 @@ VARS = os.path.join(OUTDIR, "OVMF_VARS.fd")
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
 
 
+TLS_TEST_BODY = b"hello from the Helix TLS test server\n"
+
+
 def read_ppm(path):
     """Read a binary PPM (P6) into (width, height, bytes)."""
     data = open(path, "rb").read()
@@ -222,14 +225,28 @@ def main():
     shutil.copyfile(OVMF_VARS_SRC, VARS)
     fat_img = os.path.join(os.path.dirname(VARS), "helix-fat-test.img")
     fat_big = make_fat_image(fat_img)
+    nvme_img = os.path.join(os.path.dirname(VARS), "helix-nvme-test.img")
+    if fat_big is not None:
+        shutil.copyfile(fat_img, nvme_img)    # same volume, on an NVMe namespace
+
+    # A synthetic SSDT with an APP000D device, so the applespi bind path runs. Test only: the
+    # release image never has it. See tests/gen-applespi-ssdt.py.
+    acpi_img = os.path.join(os.path.dirname(os.path.abspath(IMAGE)), "applespi-test.aml")
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gen-applespi-ssdt.py"),
+                    acpi_img], check=True)
 
     cmd = [
         "qemu-system-x86_64",
         "-M", "q35", "-m", QEMU_MEM,
+        # RDRAND: the TLS client refuses to run without a hardware random source. The default
+        # QEMU CPU model does not advertise it.
+        "-cpu", "qemu64,+rdrand",
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={OVMF_CODE}",
         "-drive", f"if=pflash,format=raw,unit=1,file={VARS}",
         "-drive", f"file={IMAGE},format=raw,if=ide,index=0,media=disk",
         *(["-drive", f"file={fat_img},format=raw,if=ide,index=1,media=disk"] if fat_big is not None else []),
+        *(["-drive", f"file={nvme_img},format=raw,if=none,id=nvm", "-device", "nvme,serial=helix0,drive=nvm"]
+          if fat_big is not None else []),
         "-chardev", f"socket,id=ser0,path={SERIAL_SOCK},server=on,wait=off",
         "-serial", "chardev:ser0",
         "-monitor", f"unix:{MONITOR_SOCK},server=on,wait=off",
@@ -242,10 +259,22 @@ def main():
         "-device", "e1000,netdev=n0",
         # Graphics card: a virtio-gpu device, found by its PCI IDs. See docs/12-graphics.md.
         "-device", "virtio-gpu-pci",
+        "-acpitable", f"file={acpi_img}",
         "-display", "none",
         "-no-reboot",
     ]
     print("[shell-test] starting QEMU...")
+    # Local HTTPS servers for the TLS check. The trusted one answers with a certificate the
+    # test image trusts; the other has a certificate from a CA the kernel does not trust.
+    tls_dir = os.path.dirname(os.path.abspath(IMAGE))
+    tls_servers = [
+        subprocess.Popen(["python3", "tests/tls-test-server.py", str(port),
+                          os.path.join(tls_dir, cert), os.path.join(tls_dir, key)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for port, cert, key in ((44443, "leaf.pem", "leaf.key"), (44444, "other_leaf.pem", "other_leaf.key"))
+    ]
+    time.sleep(1.5)
+
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     checks = []
@@ -626,6 +655,39 @@ def main():
         ser.send("disk\n")
         check("disk lists a SATA disk", "sata0:", timeout=60)
         check("disk reads sector 0 and finds the signature", "sector 0 signature 55aa", timeout=60)
+        ser.send("aml hid\n")
+        # The DSDT's PCI root decodes to PNP0A08 (EISA 0x080AD041): proves the namespace and
+        # the _HID evaluation both work on real firmware. See docs/24-aml.md.
+        check("aml hid: PCI root is PNP0A08", "\\_SB.PCI0  _HID PNP0A08", timeout=60)
+        # Linux input shim: keyboard and touchpad reports reach the Helix queues, and the
+        # applespi probe path runs; without the test SSDT it refuses, with it the ACPI steps pass.
+        # See docs/08-linux-compat.md.
+        ser.send("inputtest\n")
+        check("inputtest: Linux input shim and applespi probe path pass", "inputtest: PASS (0 failure(s))", timeout=60)
+        check_true("inputtest reported no failed check", "inputtest: FAILED" not in ser.text())
+        # The serial log up to here, kept so a failed check can be read in build output.
+        with open(os.path.join(OUTDIR, "serial-inputtest.txt"), "w", encoding="latin-1") as f:
+            f.write(ser.text())
+        # With the test SSDT the probe binds its device, runs its ACPI methods, installs and
+        # enables GPE 16, and registers its keyboard. No SPI transfer has run, so the keyboard
+        # cannot send keys yet; this checks only the probe's ACPI steps.
+        check("applespi installs its GPE and registers its keyboard (no SPI transfer yet)",
+              "[compat] input: registered 'Apple SPI Keyboard'", timeout=60)
+        # SPI bridge: with no LPSS controller in QEMU, a message must fail with -ENODEV, not vanish.
+        check("SPI message from an unlinked device fails with -ENODEV (explicit, not silent)",
+              "SPI message from an unlinked device completes with -ENODEV, 0 bytes", timeout=60)
+        # The spi command links APP000D to its controller without sending anything. The test
+        # SSDT puts APP000D under SPI1 with _ADR 0x001e0002; QEMU has no LPSS block there, so the
+        # link must fail with that exact reason, not succeed.
+        ser.send("spi\n")
+        check("spi: APP000D sits under SPI1 in the test namespace",
+              "spi: APP000D is under SPI1", timeout=60)
+        check("spi: the parent's _ADR is the LPSS address 0x001e0002",
+              "spi: SPI1 _ADR 0x001e0002", timeout=60)
+        check("spi: the link fails with no controller at that address (QEMU has none)",
+              "spi: not linked: no SPI controller at the parent's _ADR", timeout=60)
+        check("SPI fake controller: a message moves bytes and reports status 0",
+              "fake controller: 4-byte message completes with status 0", timeout=60)
         # FAT32: the second disk holds a volume made on the host. The boot disk is not FAT.
         ser.send("fat sata0 info\n")
         check("fat refuses the boot disk, which is not FAT32", "fat: sata0 is not a FAT32 volume", timeout=60)
@@ -646,14 +708,41 @@ def main():
             check("fat cat reads a file in a subdirectory", "nested file", timeout=60)
             ser.send("fat sata1 sum /big.bin\n")
             check("fat sum of the 100000-byte file matches the host", f"fat: /big.bin 100000 bytes, sum {fat_sum}", timeout=120)
+            # NVMe: the same volume on a namespace of QEMU's emulated controller.
+            ser.send("disk\n")
+            check("disk lists the NVMe namespace", "nvme0: QEMU NVMe Ctrl", timeout=60)
+            # (different paths from the sata1 commands, so the checks cannot match their old output)
+            ser.send("fat nvme0 ls /DOCS\n")
+            check("fat lists a subdirectory through the NVMe driver", "f 12 NESTED.TXT", timeout=60)
+            ser.send("fat nvme0 sum /BIG.BIN\n")
+            check("fat sum over NVMe matches the host", f"fat: /BIG.BIN 100000 bytes, sum {fat_sum}", timeout=120)
+            ser.send("blktest nvme0 100\n")
+            check("NVMe write, read back and restore at LBA 100", "blktest: nvme0 LBA 100: wrote, verified and restored 4096 bytes", timeout=60)
+            ser.send("blktest nvme0 69000 keep\n")
+            check("NVMe write and read back at LBA 69000", "blktest: nvme0 LBA 69000: wrote and verified 4096 bytes (pattern kept)", timeout=60)
+            with open(nvme_img, "rb") as f:
+                f.seek(69000 * 512)
+                on_host = f.read(4096)
+            want = bytes((i * 31 + 69000) & 0xFF for i in range(4096))
+            check_true("the pattern written through NVMe is in the host's image file", on_host == want)
+            ser.send("blktest nvme0 99999999\n")
+            check("blktest refuses an LBA past the end", "is past the end of nvme0", timeout=60)
             ser.send("fat sata1 cat /NOSUCH.TXT\n")
             check("fat cat reports a missing file", "fat: /NOSUCH.TXT is not a file, or was not found", timeout=60)
         ser.send("fetch http://10.0.2.2:9/\n")
         check("fetch reports a failed connect", "fetch: connect failed", timeout=60)
         ser.send("fetch http://nonexistent.invalid/\n")
         check("fetch reports a name that does not exist", "fetch: no such host", timeout=60)
-        ser.send("fetch https://example.com/\n")
-        check("fetch refuses https for now", "fetch: https is not supported yet", timeout=60)
+        ser.send("fetch https://nonexistent.invalid/\n")
+        check("fetch https fails in DNS before any TLS", "fetch: no such host", timeout=60)
+        # HTTPS against the local test servers (see tests/tls-test-ca.sh). The trusted server
+        # must verify and answer; the other must be refused with the reason from the checks.
+        ser.send("fetch https://10.0.2.2:44443/\n")
+        check("fetch https verifies the local test server and gets HTTP 200",
+              f"fetch: HTTP 200, {len(TLS_TEST_BODY)} byte(s)", timeout=180)
+        ser.send("fetch https://10.0.2.2:44444/\n")
+        check("fetch https refuses a certificate from an untrusted CA",
+              "fetch: certificate refused: no trusted root", timeout=180)
 
         # Desktop: start it, open nothing, leave with Esc. This is the path that used
         # to fault when a process had run before it; the event log records the start.
@@ -662,6 +751,24 @@ def main():
         ser.send("alice\t")
         ser.send("newpass\n")
         check("signing in starts the desktop in graphics mode", "[desktop] started")
+        # The Browser, opened from the icon row (Down x4, Enter), loads the local HTTPS
+        # servers: one verifies and shows the page, the other is refused. Esc closes the
+        # window, and a second Esc leaves the desktop.
+        for _ in range(4):
+            ser.send("\x1b[B")
+            time.sleep(0.2)
+        ser.send("\n")
+        time.sleep(1.0)
+        ser.send("\x08" * 60)
+        ser.send("https://10.0.2.2:44443/\n")
+        check("the Browser loads https through the verified test server",
+              "[browser] https://10.0.2.2:44443/: HTTP 200, " + str(len(TLS_TEST_BODY)) + " bytes", timeout=180)
+        ser.send("\x08" * 60)
+        ser.send("https://10.0.2.2:44444/\n")
+        check("the Browser refuses the untrusted certificate and says why",
+              "[browser] https://10.0.2.2:44444/: Could not load: certificate refused: no trusted root", timeout=180)
+        ser.send("\x1b")
+        time.sleep(0.5)
         ser.send("\x1b")
         check("Esc leaves the desktop and returns to the shell", "[desktop] exited")
 
@@ -788,6 +895,14 @@ def main():
             mon.sendall(f"screendump {PPM}\n".encode())
             time.sleep(1.5)
 
+        # --- ACPI power button: a real SCI through the PIC, raised by QEMU's monitor ---
+        # The boot log shows the SCI line and GPE0 block were set up; the power button press
+        # is logged by the SCI handler, so this proves the interrupt path end to end.
+        check("ACPI SCI and GPE0 set up at boot", "[acpi] SCI on IRQ", timeout=30)
+        if mon is not None:
+            mon.sendall(b"system_powerdown\n")
+        check("power button press reaches the SCI handler", "[acpi] power button pressed", timeout=30)
+
         # --- deliberate fault: the exception handler must report it ---
         ser.send("fault\n")
         check("CPU exception is caught and reported", "CPU EXCEPTION")
@@ -802,6 +917,8 @@ def main():
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        for srv in tls_servers:
+            srv.terminate()
         shutil.rmtree(SOCK_DIR, ignore_errors=True)
 
     print("[shell-test] --- captured serial transcript (tail) ---")
@@ -825,6 +942,13 @@ def main():
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ).returncode == 0:
             print(f"[shell-test] screenshot: {PNG}")
+
+    if os.environ.get("HELIX_TEST_LOG"):
+        try:
+            with open(os.environ["HELIX_TEST_LOG"], "w") as f:
+                f.write(ser.text())
+        except Exception as e:
+            print(f"[shell-test] could not write log: {e}")
 
     if all(checks):
         print(f"[shell-test] RESULT: PASS ({len(checks)} checks)")

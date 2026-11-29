@@ -36,6 +36,7 @@
 #include "pmm.h"
 #include "ramdisk_driver.h"
 #include "ahci.h"
+#include "nvme.h"
 #include "driver.h"
 #include "block_device.h"
 #include "shell.h"
@@ -49,6 +50,8 @@
 #include "usb_host.h"
 #include "usb_storage.h"
 #include "acpi.h"
+#include "acpi_gpe.h"
+#include "aml.h"
 #include "intel_lpss_gspi.h"
 #include "xhci.h"
 #include "e1000.h"
@@ -254,6 +257,16 @@ static void kernel_main_continue(void) {
         kprintf("[acpi] ACPI revision %u, %u tables\n", (unsigned)acpi_revision() + 1u,
                 acpi_table_count());
     }
+    /* Build the AML namespace from the DSDT and SSDTs. See docs/24-aml.md. */
+    if (acpi_table_count() > 0) {
+        aml_load_firmware();
+    }
+
+    /* ACPI events: the SCI and the GPE0 block, plus the power button. Needs the FADT and the
+     * PIC. See docs/16-acpi.md. */
+    if (acpi_table_count() > 0) {
+        acpi_gpe_init();
+    }
 
     /* The Intel LPSS GSPI controller (MacBook Air 7,2). Optional: absent on QEMU, and the
      * system runs without it. See docs/17-spi.md. */
@@ -419,6 +432,7 @@ void kmain(void) {
      * vmm_init has set the page-table pointer. Registers sataN disks; read-only. */
     if (ahci_init()) kprintf("[ahci] %d SATA disk(s) registered\n", ahci_disk_count());
     else kprintf("[ahci] no AHCI controller found\n");
+    (void)nvme_init();          /* NVMe namespaces become nvmeN block devices; silent when absent */
 
     gdt_init();
 

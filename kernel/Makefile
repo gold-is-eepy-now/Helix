@@ -127,6 +127,18 @@ ifeq ($(strip $(OBJECTS)),)
 $(error No kernel sources found in $(SRC_DIR))
 endif
 
+# Test builds only (make test, see the top-level Makefile): HELIX_TLS_TEST=1 adds the test
+# CA from $(BUILD_DIR)/ca.der as a trusted root. Release builds never set this. The test
+# image lives in its own build directory, so its objects never mix with release objects.
+ifeq ($(HELIX_TLS_TEST),1)
+CFLAGS  += -DHELIX_TLS_TEST
+OBJECTS += $(BUILD_DIR)/obj/tls_test_ca.o
+$(BUILD_DIR)/obj/tls_test_ca.o: $(BUILD_DIR)/ca.der ../tools/embed_der.py
+	@mkdir -p $(dir $@)
+	python3 ../tools/embed_der.py $(BUILD_DIR)/ca.der $(BUILD_DIR)/obj/tls_test_ca.c helix_tls_test_ca
+	$(CC) $(CFLAGS) -c $(BUILD_DIR)/obj/tls_test_ca.c -o $@
+endif
+
 .PHONY: all clean
 all: $(KERNEL)
 
@@ -142,6 +154,11 @@ $(BUILD_DIR)/obj/%.o: $(SRC_DIR)/%.c
 $(BUILD_DIR)/obj/compat_%.o: $(COMPAT_DIR)/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -I$(COMPAT_DIR)/include -I$(SRC_DIR) -c $< -o $@
+
+# applespi is upstream Linux code (GPL-2.0), kept close to the original. Its designated
+# initialisers and unused callback arguments trip these warnings; they are silenced for this
+# file only, so the rest of the kernel keeps the full warning set.
+$(BUILD_DIR)/obj/compat_applespi.o: CFLAGS += -Wno-missing-field-initializers -Wno-sign-compare -Wno-unused-parameter
 
 $(BUILD_DIR)/obj/%.o: $(SRC_DIR)/%.S
 	@mkdir -p $(dir $@)

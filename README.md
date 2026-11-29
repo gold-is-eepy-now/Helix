@@ -57,8 +57,8 @@ native object model. They are not the foundation.
 | Kernel event log (`log`) | ✅ 512-event ring of kernel activity, dumped automatically on a CPU exception; machine-tested |
 | Shell command history (Up/Down, `history`) | ✅ working in the kernel shell; a userland shell still to come |
 | Driver framework | ✅ complete (M10) |
-| Storage and filesystems | 🚧 ext4 root and file commands working; AHCI SATA read-only access (`disk`) QEMU-tested only, no writes; FAT32 read-only driver (`fat` command, whole-device volumes, no writes, no partition tables; docs/21-fat32.md), QEMU- and host-tested only (M11, see docs/20-ahci.md) |
-| Networking, display, and input objects | 🚧 objects exist (M12); e1000 driver, Ethernet/ARP, IPv4, ICMP echo, UDP, DNS, DHCP, TCP client and listener (`tcplisten`), HTTP/1.1 client (QEMU only; ICMP to internet addresses blocked on the test host); no HTTPS or compositor yet |
+| Storage and filesystems | 🚧 NVMe read/write/flush (`nvme0`, QEMU-tested only); ext4 root and file commands working; AHCI SATA read-only access (`disk`) QEMU-tested only, no writes; FAT32 read-only driver (`fat` command, whole-device volumes, no writes, no partition tables; docs/21-fat32.md), QEMU- and host-tested only (M11, see docs/20-ahci.md) |
+| Networking, display, and input objects | 🚧 objects exist (M12); e1000 driver, Ethernet/ARP, IPv4, ICMP echo, UDP, DNS, DHCP, TCP client and listener (`tcplisten`), HTTP/1.1 client and HTTPS (TLS 1.3 client with certificate chain checks; QEMU only, tested against a local test CA; public sites not yet tested; ICMP to internet addresses blocked on the test host); no compositor yet |
 | Linux / BSD / POSIX compatibility | 🚧 in progress (runtime subsystem) |
 | Mac / Darwin compatibility | ✅ working, machine-tested (Mach-O loader, Darwin syscalls, Mac-like FS, xattrs, plist/bundle, CLI/GUI via X11) |
 | USB HID support | 🚧 UHCI host, root ports, hubs and HID keyboard/mouse in QEMU; not yet verified on real iMac hardware (see docs/07-usb.md) |
@@ -356,6 +356,20 @@ Mel's jobs:
 
 ## License
 
-TBD by the project owner. Third-party components retain their own licenses:
-`limine.h` is 0BSD, and the embedded 8×8 font (`kernel/src/font8x8.h`) is
-public domain.
+Helix is released under the GNU General Public License, version 2 only (`GPL-2.0-only`, see
+`LICENSE`). You may use, study, modify and redistribute it, including commercially, as long as
+distributed copies and derived works stay under the same licence and come with their source.
+
+This is the same licence as the Linux kernel, so Linux code that is `GPL-2.0-only` or
+`GPL-2.0-or-later` may be brought into Helix, as long as its copyright notices and licence headers
+are kept. Code under other licences (for example GPL-3.0 only, or anything with an advertising or
+patent clause that conflicts) must not be added without checking compatibility first.
+
+Third-party components keep their own licences: `limine.h` is 0BSD, the embedded 8×8 font
+(`kernel/src/font8x8.h`) is public domain, DoomGeneric is GPL-2.0-or-later, and the Oxygen icons in
+`assets/oxygen/` are LGPL-3.0-or-later (see that directory; they are data, not linked code). Code under
+`experiments/` is kept as it came from upstream with its own licence (`experiments/gnumach/` is GNU
+Mach, GPL, see its `COPYING`; `experiments/applespi/` is Linux's applespi driver, GPL-2.0).
+
+History: until 2026-11-16 this branch carried the BSD 3-Clause licence. Copies of Helix taken under
+that licence before the change stay under it; the change applies to this branch from that date on.

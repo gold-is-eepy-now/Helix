@@ -202,11 +202,21 @@ run: image
 run-with-linux-drivers: img-with-linux-drivers
 	@sh tools/run-qemu.sh "$(IMAGE)"
 
-test: image
-	@BUILD_DIR="$(BUILD_DIR)" python3 tests/shell-test.py "$(IMAGE)"
+# The HTTPS check needs a kernel that trusts the local test CA, so it runs on its own image
+# (see tls-test-image). That image differs from the release image only by that one root.
+TLS_TEST_DIR   := $(BUILD_DIR)/tls-test
+TLS_TEST_IMAGE := $(TLS_TEST_DIR)/helix.img
+
+tls-test-image: deps icons
+	@sh tests/tls-test-ca.sh "$(TLS_TEST_DIR)"
+	@$(MAKE) BUILD_DIR="$(TLS_TEST_DIR)" HELIX_TLS_TEST=1 image
+
+test: image tls-test-image
+	@BUILD_DIR="$(BUILD_DIR)" python3 tests/shell-test.py "$(TLS_TEST_IMAGE)"
 	@BUILD_DIR="$(BUILD_DIR)" python3 tests/usb-test.py "$(IMAGE)"
 	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -Ikernel/src -o "$(BUILD_DIR)/test/usb-hid-unit" tests/usb-hid-unit.c kernel/src/usb_hid.c && "$(BUILD_DIR)/test/usb-hid-unit"
 	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -Ikernel/src -o "$(BUILD_DIR)/test/t2-unit" tests/t2-unit.c kernel/src/t2_protocol.c && "$(BUILD_DIR)/test/t2-unit"
+	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -Ikernel/src -o "$(BUILD_DIR)/test/acpi-spi-res-unit" tests/acpi-spi-res-unit.c kernel/src/acpi_spi_res.c && "$(BUILD_DIR)/test/acpi-spi-res-unit"
 	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -Ikernel/src -o "$(BUILD_DIR)/test/sha256-unit" tests/sha256-unit.c kernel/src/sha256.c && "$(BUILD_DIR)/test/sha256-unit"
 	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -Ikernel/src -o "$(BUILD_DIR)/test/crypto-unit" tests/crypto-unit.c kernel/src/sha256.c kernel/src/x25519.c kernel/src/chacha20poly1305.c && "$(BUILD_DIR)/test/crypto-unit"
 	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -Ikernel/src -o "$(BUILD_DIR)/test/hkdf-unit" tests/hkdf-unit.c kernel/src/hkdf.c kernel/src/sha256.c && "$(BUILD_DIR)/test/hkdf-unit"
@@ -216,6 +226,7 @@ test: image
 	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -Ikernel/src -o "$(BUILD_DIR)/test/tls13-record-unit" tests/tls13-record-unit.c kernel/src/tls13_record.c kernel/src/tls13_hello.c kernel/src/chacha20poly1305.c && "$(BUILD_DIR)/test/tls13-record-unit"
 	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -Ikernel/src -o "$(BUILD_DIR)/test/tls13-server-unit" tests/tls13-server-unit.c kernel/src/tls13_server.c && "$(BUILD_DIR)/test/tls13-server-unit"
 	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -Ikernel/src -o "$(BUILD_DIR)/test/tls13-client-unit" tests/tls13-client-unit.c kernel/src/tls13_client.c kernel/src/tls13.c kernel/src/tls13_record.c kernel/src/tls13_hello.c kernel/src/tls13_server.c kernel/src/hkdf.c kernel/src/sha256.c kernel/src/chacha20poly1305.c kernel/src/x25519.c && "$(BUILD_DIR)/test/tls13-client-unit"
+	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -DHELIX_HOST_TEST -Ikernel/src -o "$(BUILD_DIR)/test/aml-unit" tests/aml-unit.c kernel/src/aml.c kernel/src/aml_ns.c kernel/src/aml_parse.c kernel/src/aml_value.c kernel/src/aml_load.c kernel/src/aml_exec.c kernel/src/aml_field.c kernel/src/kstring.c && "$(BUILD_DIR)/test/aml-unit"
 	@mkdir -p "$(BUILD_DIR)/test" && $(HOST_CC) -std=gnu11 -Wall -Wextra -Ikernel/src -o "$(BUILD_DIR)/test/x509-unit" tests/x509-unit.c kernel/src/x509.c kernel/src/trust_roots.c && "$(BUILD_DIR)/test/x509-unit"
 	@BUILD_DIR="$(BUILD_DIR)" sh tests/fat32-test.sh
 	@$(MAKE) -C runtime test CC="$(HOST_CC)"

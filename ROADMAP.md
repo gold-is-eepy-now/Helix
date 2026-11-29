@@ -260,6 +260,7 @@ Isolation and a real device driver are still to do.
 - 🚧 FAT32 stage 1: read-only driver (`kernel/src/fat32.c`, `fat` command, docs/21-fat32.md). Long names, subdirectories, cluster chains; checked against mkfs.fat/mtools images on the host and on a second QEMU disk. No writes, no partition tables, not mounted into the file tree.
 - 🚧 Installer script: `tools/install.sh` exists; its population of /etc, /var and /home was not re-verified in this audit.
 
+- 🚧 NVMe: polled driver with one I/O queue pair; reads, writes and flush under QEMU (`nvme0`, `blktest`, docs/23-nvme.md). QEMU-tested only; no interrupts, no hardware test.
 - 🚧 AHCI (SATA) stage 1: read-only disk access, QEMU-tested only (`disk` command, docs/20-ahci.md). Writes and hardware tests are still to do.
 
 **M11 exit gate:** partly passed. ext4 read/write and root mount work. FAT32 reads work
@@ -278,7 +279,7 @@ Isolation and a real device driver are still to do.
   `fetch` (stage 9), and a Browser window that shows plain http:// pages as text (stage 10,
   checked with screenshots). Built and
   QEMU-tested only. Stage 5 (ping to internet addresses) is blocked here: the host
-  disables unprivileged ICMP. HTTPS (TLS 1.3, crypto primitives, certificate checks) is not started.
+  disables unprivileged ICMP. HTTPS: built and QEMU-tested against a local test CA (TLS 1.3 client with ChaCha20-Poly1305 and X25519, RSA and ECDSA certificate chain checks, Browser and `fetch` over https). Public internet certificates are not yet tested. See docs/25-tls.md.
 - 🚧 Graphics: a virtio 1.0 transport and the virtio-gpu display list (`gpu`, `docs/12-graphics.md`, step 1 of 4). Resources, scanout and flushes are next.
 - 🚧 Desktop apps with windows: My Computer, Network, Settings, Terminal, Text Editor, Browser, About. The userspace `/bin` tools are still text-only, except that My Computer covers ls, cat, mkdir, touch, cp, rm and rmdir, Text Editor covers edit, and Network covers ping and nslookup. `find`, `echo`, `args`, `env`, `true` and `false` stay in the Terminal. A light and dark theme is set in Settings (in memory, so it resets at boot). QEMU-tested (screenshots) only.
 - 🚧 My Computer is an Explorer-style window over the ext4 volume: an Up button and the path, folders listed first, a click or Enter opens a folder, Backspace goes up, and a file's first 512 bytes show in a preview pane (binary files show as dots). A Settings window shows read-only information (signed-in user, accounts, screen size, version); nothing can be changed there yet. QEMU-tested (screenshots) only.
@@ -320,6 +321,7 @@ object system. They are not allowed to distort the native design.
 - **Linux runtime**: a Linux syscall translation layer.
 - **BSD runtime**: a BSD syscall translation layer.
 - **Mac/Darwin compatibility subsystem** (`mac-darwin-compat`): Mach-O 64-bit loader, Darwin BSD & Mach trap translator, Mac-like case-insensitive filesystem, extended attributes, plist engine, bundle runner, CLI tools (sw_vers, defaults, plutil, uname, otool, open), and Cocoa/AppKit-to-X11 GUI application bridge.
+- **Linux input shim and applespi probe** (`compat/src/input_shim.c`, `inputtest`): Linux-style input reports reach the Helix keyboard and mouse queues; applespi (GPL-2.0) builds, binds its AML device by `_HID` (stage 1, tested with a synthetic SSDT), runs its ACPI methods, and installs and enables its GPE, and registers its keyboard, the SPI bridge now runs messages through the kernel SPI layer, but QEMU has no controller that reaches APP000D, so no keys arrive yet. ACPI events (the SCI and the GPE0 block) are dispatched; the power button press is QEMU-tested. QEMU-tested only. See docs/08-linux-compat.md section 7.
 - **DoneJS JavaScript runtime subsystem** (`donejs-compat`): Freestanding C11 AST tree-walking JavaScript interpreter, CommonJS module loader (`require`), standard library (`path`, `fs`, `process`, `util`, `assert`, `events`, `buffer`, `os`, `stream`), Promises, microtasks, timers (`setTimeout`), and event loop draining for Helix OS.
 
 ---

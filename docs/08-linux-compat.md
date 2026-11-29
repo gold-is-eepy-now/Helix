@@ -134,3 +134,98 @@ next one starts.
 
 See the commit that adds `compat/` and `docs/08-linux-compat.md`. The boot log
 prints the self-test result. The tests live in `tests/shell-test.py`.
+
+## 7. Input and the applespi driver (QEMU-tested only)
+
+Built on top of LC-1 without loading any `.ko`: applespi (GPL-2.0, from upstream
+Linux, kept under `experiments/applespi/` as the reference and copied into
+`compat/src/` for the build) compiles and links against the compat headers, and its
+module registers at boot. Its probe path runs; it refuses to start on this machine.
+
+**What was added**
+
+- Headers (`compat/include/linux/`): `input.h` and `input/mt.h` (the key and
+  multitouch subset), `spi/spi.h`, `acpi.h`, `efi.h`, `device.h`, `wait.h`,
+  `workqueue.h`, `leds.h`, `debugfs.h`, `fs.h`, `string.h`, `delay.h`, `ktime.h`,
+  `crc16.h`, `unaligned.h`, `compat_common.h` (bit ops, `ERR_PTR`, `guard()` and
+  `scoped_guard()` cleanup scopes), and `asm/barrier.h`.
+- `compat/src/input_shim.c`: a Linux input device on top of Helix's keyboard and
+  mouse queues in `usb_hid.c` (`usb_hid_inject_key`, `usb_hid_inject_mouse`). Keys
+  map to Helix key codes; Shift, Ctrl and Alt are announced once per pair. A touchpad
+  moves the pointer by its first finger's travel divided by 16. The divisor is a guess,
+  not calibrated.
+- `compat/src/spi_shim.c`: SPI drivers register; `compat_spi_add_device()` offers a
+  device to the driver whose ACPI id matches. `spi_async()` queues messages, and
+  `compat_spi_pump()` runs each one through Helix's kernel SPI layer (`spi_transfer`,
+  docs/17-spi.md). The slave is linked from ACPI (`compat/src/spi_acpi.c`): its `_CRS`
+  SpiSerialBus gives the chip select, clock phase and polarity, and its parent's `_ADR` must
+  equal a registered controller's ACPI address. Without that match the message fails with
+  `-ENODEV`, and `spi` says why. Only the linked device's messages are accepted. A transfer
+  that asks to hold chip select across a later transfer is refused with `-EOPNOTSUPP`.
+  Controller errors map to `-ENODEV` (not ready), `-EINVAL` (bad argument) and `-EIO`
+  (timeout or overrun).
+- `compat/src/acpi_shim.c`: every ACPI call returns `AE_NOT_SUPPORTED`.
+- `compat/src/misc_shim.c`: time from the TSC clock, busy-wait delays, CRC-16,
+  `snprintf` and a minimal `sscanf`, leds (recorded, not visible), debugfs (accepted
+  and discarded), a workqueue run by the SPI pump, and EFI with no runtime services.
+- `compat/src/applespi_trace.h`: no-op stand-ins for the upstream tracepoints.
+- `compat/src/input_selftest.c`: the `inputtest` shell command. It runs keyboard and
+  touchpad reports through the shim, checks the Helix queues, and checks that the
+  applespi probe is reached and returns `-ENODEV`. It also checks the SPI bridge: with no
+  slave is linked a message fails with `-ENODEV`; then a fake controller, lent to the bridge
+  through a test hook (it is not added to the kernel's controller table), checks completion,
+  the reply bytes, chip select and mode, the `-EIO` timeout path and the `-EOPNOTSUPP`
+  refusal. The real slave's binding is put back afterwards.
+- The `spi` shell command prints the link for APP000D without sending anything: the parent
+  it sits under, the parent's `_ADR`, the `_CRS` settings, and either "linked" or the reason
+  it is not.
+- Warning flags for `compat_applespi.o` only (`kernel/Makefile`): upstream's
+  designated initialisers and unused callback arguments are silenced for that file.
+
+**What is not true yet**
+
+- applespi cannot run on the 2010-2017 MacBook it targets. It needs ACPI methods
+  (`UIST`, `SIEN`, `SIST`, `_GPE`) and properties from the DSDT. Helix has table
+  parsing (docs/16-acpi.md) and an AML interpreter (docs/24-aml.md), which answers
+  `acpi_get_handle` and `acpi_evaluate_integer`. Stage 1 (done) binds the device: the
+  compat layer finds the AML Device whose `_HID` is `APP000D` (`compat_acpi_find_hid`),
+  stores its node in `struct device` (so `ACPI_HANDLE()` returns it), and the probe then
+  runs `UIST`, finds `SIEN` and `SIST`, and reads `_GPE`. Stage 2 (done) installs and
+  enables that GPE through the SCI handler (docs/16-acpi.md). The probe then registers the
+  keyboard and returns success. The SPI bridge now exists (below), but on QEMU there is no
+  controller that can talk to APP000D, so no key events arrive. That success means the
+  ACPI steps passed, not that the keyboard works.
+- The `_DSD` properties applespi reads (`spiCSDelay`, `resetA2RUsec`, `resetRecUsec`) are
+  not implemented. The probe warns that they are missing and continues, which is allowed
+  by the driver.
+- No SPI transfer has run against the Apple device or against any real controller. The
+  bridge has run only against the QEMU absent path (`-ENODEV`) and a fake controller in
+  the kernel self-test, under QEMU TCG.
+- Input events do not reach Helix's `input_device_t` objects; they land in
+  `usb_hid`'s queues, which the shell and desktop already read.
+- Only the keys in the `linux/input.h` enum map to Helix codes. Other keys are dropped.
+- `msleep()` busy-waits; there is no sleeping in compat drivers yet.
+- Tracepoints do nothing. `%*ph` in applespi's warnings is not parsed by Helix's
+  formatter, so those lines print the raw spec.
+
+**Next steps for this area:** bind APP000D to its SPI controller through the ACPI parent
+link and read its chip select and speed from `_CRS` (the SpiSerialBus resource); parse the
+`_DSD` properties; then a real transfer on the MacBook Air, which QEMU cannot provide.
+The touchpad calibration follows.
+
+**Test data (test builds only).** The suite loads a synthetic SSDT with QEMU's `-acpitable`:
+`tests/gen-applespi-ssdt.py` writes a device `\_SB.APPT` with `_HID "APP000D"`, `_GPE` 16,
+and the methods `UIST`, `SIST` and `SIEN`. It does not ship in the release image. A real
+Apple DSDT is not available under QEMU, so this table only proves the bind and the method
+calls, not the Apple firmware.
+
+**Test:** `inputtest` in the shell suite (`tests/shell-test.py`). Its output on QEMU
+(TCG, no /dev/kvm) is:
+
+    inputtest: ok   KEY_A press types 'a'
+    inputtest: ok   KEY_A with shift held types 'A'
+    inputtest: ok   touchpad finger moving 160 units moves the pointer 10 px
+    inputtest: ok   applespi refuses without ACPI: probe returns -ENODEV
+    inputtest: ok   the AML namespace has an APP000D device to bind
+    inputtest: ok   applespi's ACPI steps succeed (GPE installed and enabled, keyboard registered)
+    inputtest: PASS (0 failure(s))

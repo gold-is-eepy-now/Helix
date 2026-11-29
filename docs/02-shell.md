@@ -361,8 +361,11 @@ shows it; typing `myprog arg1 arg2` runs it.
 | `version` | name, version, codename |
 | `usb` | USB controllers, hubs, and HID devices with their reports |
 | `fat <dev> info\|ls [path]\|cat <path>\|sum <path>` | read a FAT32 volume on a block device such as `sata1` (read-only; `cat` stops after 4096 bytes and shows non-printable bytes as `.`; see docs/21-fat32.md) |
-| `disk` | list SATA disks on the AHCI controller (`sataN`) and USB mass-storage disks (`usbN`), with size, and print the signature of sector 0 (read-only; see docs/20-ahci.md and docs/22-usb-storage.md) |
+| `disk` | list SATA disks on the AHCI controller (`sataN`), NVMe namespaces (`nvme0`) and USB mass-storage disks (`usbN`), with size, and print the signature of sector 0 (read-only; see docs/20-ahci.md and docs/22-usb-storage.md) |
 | `t2info` | Apple T2 security SoC: mailbox function, BAR addresses, firmware handshake state, device object and control capability (see docs/09-apple-t2.md) |
+| `blktest <dev> <lba> [keep]` | write a known 4 KiB pattern to a block device, flush, read it back and compare, then restore the original data (or keep the pattern with `keep`). Needs a device with a write path (`nvme0` today; AHCI and USB are read-only). See docs/23-nvme.md |
+| `inputtest` | run the Linux input shim checks (keyboard and touchpad reports reach the Helix queues; the applespi probe refuses: its device has no ACPI handle and GPE dispatch is not implemented). See docs/08-linux-compat.md section 7 |
+| `aml [load\|tree\|hid\|eval <path>]` | ACPI AML namespace: `load` re-reads the DSDT and SSDTs, `tree` lists every object, `hid` lists devices with their `_HID`, `eval` evaluates a path with no arguments. See docs/24-aml.md |
 | `echo` | prints its arguments |
 | `sh <file>` | run a helixsh script file: one command per line, `#` comments, `$NAME` expansion, `if`/`else`/`fi` (see "Scripts" above) |
 | `export NAME=VALUE` | set a shell variable; with no arguments, list the ones that are set |
@@ -392,7 +395,7 @@ shows it; typing `myprog arg1 arg2` runs it.
 | `netdrop <n>` | test hook: do not send every Nth outgoing TCP data segment (0 turns it off). QEMU never loses packets, so this creates the loss that recovery repairs |
 | `tcplisten <port>` | listen on a TCP port, accept one connection (up to 30 s), read one line, answer `helix: <line>`, and close. Connect from the host to test it; the suite uses QEMU's hostfwd to reach guest port 7070 |
 | `gpu` | list the display outputs of the virtio-gpu device (QEMU: `-device virtio-gpu-pci`); prints "no virtio-gpu device ready" when there is none |
-| `fetch <http://host[:port]/path>` | HTTP/1.1 GET: prints the status, body length and content type, and the redirect target if there is one. Only `http://`; `https://` is refused for now. Example: `fetch http://10.0.2.2:8766/index.html` |
+| `fetch <http://host[:port]/path>` | HTTP/1.1 GET: prints the status, body length and content type, and the redirect target if there is one. Accepts `https://` too (TLS 1.3, certificate checked against the built-in roots; see docs/25-tls.md). Example: `fetch http://10.0.2.2:8766/index.html` |
 | `dhcp` | get an address, mask, router and DNS server from a DHCP server, replacing the static configuration. Runs when asked, not at boot |
 
 The ring-3 `/bin/ping <a.b.c.d>` does the same through `SYS_NET_PING` (syscall 36): the kernel sends and times each echo, and the program prints the results. `/bin/nslookup <name>` asks the kernel to resolve a name (`SYS_NET_RESOLVE`, syscall 37).
@@ -522,7 +525,7 @@ To stay inside "Never pretend it works", these are still absent:
 
 ## Text editors
 
-- **Browser window** (desktop, last icon): type an address and press Enter (`http://` is added if missing). The page is fetched over HTTP and shown as plain text: tags are dropped, scripts and styles are skipped, lines wrap at word breaks. Up and Down scroll; Esc closes the window. The fetch blocks the desktop until the response arrives or times out (5 seconds per step). Redirects (301, 302, 303, 307, 308) are followed up to three times. Only `http://` works; `https://` shows an error.
+- **Browser window** (desktop, last icon): type an address and press Enter (`http://` is added if missing). The page is fetched over HTTP or HTTPS and shown as plain text: tags are dropped, scripts and styles are skipped, lines wrap at word breaks. Up and Down scroll; Esc closes the window. The fetch blocks the desktop until the response arrives or times out (5 seconds per step). Redirects (301, 302, 303, 307, 308) are followed up to three times. `https://` works too: the certificate chain is checked, and a refusal shows the reason in the status line (for example `Could not load: certificate refused: ...`).
 - **Text Editor window** (desktop): opens `note.txt` in the root directory. Type
   with the keyboard; arrows, Home, End, Delete and Backspace move and erase.
   Click the Save button to write the file; Esc closes the window (the text is kept

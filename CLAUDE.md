@@ -187,12 +187,13 @@ Also, in the same change:
   to the sign-in screen (`ui.c`) after holding the boot log on screen for 15 seconds, so it can be read on a machine with no keyboard. Ctrl+Alt+T (Ctrl+T on serial) opens the TUI
   shell on screen and returns. Esc on the desktop signs out. Without a framebuffer, the
   serial shell runs as before.
-- **Implemented (ACPI tables and PCI listing, QEMU-tested only):** the RSDP from Limine, the XSDT/RSDT and FADT (with the DSDT), each table's checksum; `acpi` and `pci` shell commands. No AML interpreter yet. See docs/16-acpi.md.
+- **Implemented (ACPI tables and PCI listing, QEMU-tested only):** the RSDP from Limine, the XSDT/RSDT and FADT (with the DSDT), each table's checksum; `acpi` and `pci` shell commands. Helix's own AML interpreter loads the DSDT and SSDTs into a namespace and evaluates objects (`aml` shell command); see docs/24-aml.md and docs/16-acpi.md. The SCI and the GPE0 block are dispatched, and the PM1 power button is logged (QEMU-tested; see docs/16-acpi.md). GPE1, the `_Lxx`/`_Exx` control methods, and EC/PCI/SMBus regions are not implemented.
 - **Implemented (SPI, controller detect and init, QEMU-tested only for the absent path):** generic SPI layer (`spi.c`) and the Intel LPSS GSPI controller 8086:9CE6 (`intel_lpss_gspi.c`): BAR0, reset, readback verification, polled 8-bit transfers. No transfer has run on hardware; the Air is untested. Clock rate fixed at the slowest SCR. See docs/17-spi.md.
 - **Implemented (Apple top-case, read-only probe, QEMU-tested only for the refusal path):** `topcase` clocks one 256-byte frame from the keyboard with no commands sent; the CRC variant is unconfirmed. Not run on the Air. See docs/18-topcase.md.
 - **Implemented (AHCI SATA, stage 1, read-only, QEMU-tested only):** finds the AHCI controller by class, maps ABAR, initialises each implemented port, identifies disks, and reads sectors with READ DMA EXT as `sataN` block devices; `disk` lists them and checks the sector 0 signature. No writes. Not run on the Macs. See docs/20-ahci.md.
 - **Implemented (FAT32, stage 1, read-only):** `kernel/src/fat32.c` mounts a FAT32 volume at a given LBA of a block device (whole-device images only; no MBR/GPT parsing, no writes, not in the file tree). Long names, subdirectories, cluster chains. `fat` shell command. Host test (`tests/fat32-test.sh`, 110 checks on mkfs.fat/mtools images) and QEMU checks on a second disk. Written from the Microsoft FAT specification. See docs/21-fat32.md.
 - **Implemented (USB mass storage, read-only, QEMU-tested only):** UHCI bulk transfers (`usb_host.c`) and a Bulk-Only Transport + SCSI driver (`usb_storage.c`: INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY(10), READ(10)) that registers `usbN` block devices; `disk` lists them and `fat usb0 ...` reads a FAT32 stick. Tested in `tests/usb-test.py` with QEMU usb-storage on a root port and behind a hub. No writes, no hot-plug, no real USB stick or iMac test. Written from the public BOT and SCSI specifications. See docs/22-usb-storage.md.
+- **Implemented (NVMe, QEMU-tested only):** `kernel/src/nvme.c` enables the first NVMe controller (class 01/08/02), identifies the first active namespace and registers it as `nvme0` with read, write and flush (one admin and one I/O queue pair, polled, PRP lists). `disk` lists it; `blktest <dev> <lba> [keep]` writes a pattern, reads it back and restores the data. Checked in `tests/shell-test.py` against QEMU's emulated controller, including that the written bytes reach the host image file. No interrupts, no hardware test. Written from the NVM Express Base Specification. See docs/23-nvme.md.
 - **Implemented (xHCI, read-only discovery, QEMU-tested with qemu-xhci):** finds the controller by class, maps its registers, reads ports; writes nothing. HCIVERSION read 0x0000 under QEMU, not yet explained. See docs/19-xhci.md.
 - **Implemented (USB controller listing, read-only):** every USB controller in PCI config space is printed at boot with its IDs and BAR0. See docs/07-usb.md.
 - **Implemented (desktop, basic, QEMU-tested only):** `desktop` command: blue
@@ -225,11 +226,13 @@ Also, in the same change:
   QEMU's hostfwd and gets a reply. No sockets API yet. See docs/10-network.md.
   Loss recovery (RFC 5681 congestion window, fast retransmit on three duplicate ACKs,
   timeout restart) is tested with `netdrop` and `tcpsend`: the suite sends 64 KB with every
-  5th segment skipped and checks the host gets every byte. No SACK yet.
+  5th segment skipped and checks the host gets every byte. No SACK yet. HTTPS (TLS 1.3 client
+  with certificate chain checks) added to `fetch` and the Browser (QEMU-tested only, against a
+  local test CA; public sites not yet tested).
 - **Implemented (network, stages 9–10, QEMU-tested only):** HTTP/1.1 GET client
   (`kernel/src/net_http.c`: Content-Length, chunked, redirects reported) with kernel
   `fetch`, and a desktop Browser window that shows plain http:// pages as text (checked
-  with QEMU screenshots, not by the suite). No HTTPS yet.
+  with QEMU screenshots, not by the suite).
 - **Implemented (scrollbar API, host unit-tested):** `kernel/src/scrollbar.c` gives every
   window one vertical scrollbar to share — rows in (`scroll_state_t`), geometry, stepping,
   paging and click handling out. The Browser's and the Terminal's scrollbars now run through
@@ -245,6 +248,12 @@ Also, in the same change:
   pictures the page names (uncompressed 24/32-bit BMP and binary PPM, `kernel/src/image.c`).
   Link and image extraction is `html_to_text_ex()` in `kernel/src/html_text.c`. Tested on the
   host by `tests/browser-unit.c` (37 checks); not yet checked against a live page in QEMU.
+- **Implemented (HTTPS, QEMU-tested only, against a local test CA):** TLS 1.3 client (`net_tls.c`,
+  `tls13_verify.c`): one suite, TLS_CHACHA20_POLY1305_SHA256 with X25519; X.509 chain checks
+  (`x509_verify.c`) with RSA-SHA256 and ECDSA-P256-SHA256 signatures, validity, CA constraints,
+  and DNS/IP SAN matching; fail-closed when RDRAND or the clock is missing. `fetch` and the
+  Browser accept https://. Public internet certificates are not yet tested. See docs/25-tls.md.
+- **Implemented (Linux input shim and applespi probe, QEMU-tested only):** `compat/src/input_shim.c` maps Linux-style input reports onto Helix's keyboard and mouse queues; applespi (GPL-2.0, upstream) compiles, registers, binds its AML device by `_HID` (APP000D, stage 1) and runs its ACPI methods, installs and enables its GPE and registers its keyboard. The SPI bridge (`spi_shim.c`, `spi_acpi.c`) links APP000D from ACPI: its `_CRS` SpiSerialBus gives the chip select and clock, and its parent's `_ADR` must match a registered controller. On QEMU that link fails (no controller at 0x001E0002), so messages fail with -ENODEV and no key reports arrive (docs/08-linux-compat.md section 7). `inputtest` shell command. See docs/08-linux-compat.md section 7.
 - **Implemented (LC-1, Linux compat):** `compat/include/linux/*` headers (types, slab, spinlock, atomic, mutex, module_init, printk) and a self-test driver run at boot. See docs/08-linux-compat.md.
 - **Implemented (Mac/Darwin compat):** `mac-darwin-compat/` subsystem with 64-bit Mach-O loader, Darwin BSD & Mach trap translation, Darwin process runtime (`darwin_runtime.c`), Darwin `launchd` PID 1 daemon with plist service loading and `launchctl` CLI (`launchd.c`), Mac-like case-insensitive filesystem, extended attributes (xattr), property list (.plist) engine, .app bundle resolution, CLI tools (`sw_vers`, `defaults`, `plutil`, `uname`, `otool`, `open`, `launchctl`), and AppKit/Cocoa GUI translation to Helix X11 server (`Calculator.app`, `TextEdit.app`), machine-tested (157 checks).
 - **Implemented (DoneJS compat):** `donejs-compat/` freestanding C11 JavaScript runtime ported for Helix OS, featuring AST tree-walking interpreter, CommonJS modules (`require`), standard library (`path`, `fs`, `process`, `util`, `assert`, `events`, `buffer`, `os`, `stream`), Promises, microtasks, timers (`setTimeout`), and event loop draining. Machine-tested (hosted suite).
@@ -264,12 +273,11 @@ Also, in the same change:
   project owner keeps): full CLI app port to userspace, desktop-test through
   the X server, more file-explorer associations, desktop-API video drivers,
   C desktop APIs to userspace, DoneJS desktop package, Win32/.NET compatibility,
-  and running Linux/Darwin/DoneJS apps, a network stack above the HTTP client
-  (HTTPS and TLS, a general sockets API), a real graphics stack (the desktop is
-  a basic framebuffer demo with no compositor), POSIX translation layer.
-  a network stack above the HTTP client (HTTPS and TLS, a general sockets API),
-  a real graphics stack (the desktop is a basic framebuffer demo with no
-  compositor), POSIX translation layer.
+  and running Linux/Darwin/DoneJS apps, a general sockets API, TLS beyond the one
+  cipher suite (no TLS 1.2, client certificates, session resumption, or
+  SHA-384/512 certificate chains), public-internet HTTPS, a real graphics stack
+  (the desktop is a basic framebuffer demo with no compositor), POSIX
+  translation layer.
 
 Do not write documentation or commit messages that imply unimplemented systems
 exist.
