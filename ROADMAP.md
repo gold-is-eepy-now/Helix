@@ -173,12 +173,19 @@ frame and hands the run queue to the next thread.
 - ✅ Channels as first-class objects.
 - ✅ Synchronous message passing between kernel threads via rendezvous
   (park/notify) channels backed by the scheduler.
-- 🚧 Blocking receive, timeouts, and wake-ups tied to the scheduler.
-  Blocking park/resume now works; timeout-based wake-ups remain future work.
+- ✅ Blocking receive and send with timeouts (`channel_recv_timeout`,
+  `channel_send_timeout`, in 10 ms ticks), and wake-ups tied to the scheduler
+  (`thread_block_until`, `thread_wake`, `thread_sleep_ms`). The timer tick wakes
+  timed waiters; an idle CPU sleeps with `hlt` until the next interrupt.
+- ✅ The scheduler only switches to READY threads. Before this change a yield
+  could resume a thread parked inside a rendezvous.
 
-**M8 exit gate:** passed. The full boot and shell suite passes 50/50 checks,
-including the kernel-thread rendezvous self-test (sender parks, receiver parks,
-first arrival delivers, both resume correctly).
+**M8 exit gate:** passed, as checked by `tests/shell-test.py`. The boot line
+`[thread] receiver got value=42 ok=1` (the rendezvous demo) and the `ipctest`
+command (an empty receive times out, a timed-out send leaves nothing pending, a
+sleeping sender wakes a parked receiver) are both checked. Not covered: a sender
+and receiver timing out at the same instant, and ring-3 `SYS_CHANNEL_*` calls
+(they still block with no timeout).
 
 ## M9 — User space 🚧
 

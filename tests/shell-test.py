@@ -279,6 +279,7 @@ def main():
         ser.send("\x14")
         check("Ctrl+T opens the TUI shell prompt", "helix> ")
         check("sha256 self-test passes at boot", "[crypto] sha256 self-test passed")
+        check("kernel-thread rendezvous delivers the sent value", "[thread] receiver got value=42 ok=1")
 
         # --- user accounts: names, passwords hashed with PBKDF2-HMAC-SHA256 ---
         ser.send("users\n")
@@ -710,6 +711,16 @@ def main():
 
         ser.send("objects\n")
         check("objtest leaves no objects behind", "live objects : 0")
+
+        # M8: channel timeouts and wake-ups (the sleeping sender is woken by a tick).
+        ser.send("ipctest\n")
+        check("ipctest: recv on an empty channel times out", "recv on an empty channel times out: ok")
+        check("ipctest: recv timeout waits about 50 ms", "recv timeout waits about 50 ms: ok")
+        check("ipctest: send with no receiver times out", "send with no receiver times out: ok")
+        check("ipctest: timed-out sender leaves no offer", "a timed-out sender leaves no offer behind: ok")
+        check("ipctest: parked receiver is woken with the value", "parked receiver is woken with the sent value: ok")
+        check("ipctest: sleeping sender completes", "the sleeping sender completes its rendezvous: ok")
+        check("ipctest reaches its passing result", "ipctest: PASS")
 
         ser.send("captest\n")
         check("captest creates and derives capabilities",

@@ -1,4 +1,4 @@
-/* thread.h — kernel threads and a round-robin scheduler. */
+/* thread.h — kernel threads, a round-robin scheduler, and blocking waits with deadlines. */
 #ifndef HELIX_THREAD_H
 #define HELIX_THREAD_H
 
@@ -34,13 +34,19 @@ struct thread;
 
 typedef struct thread thread_t;
 
+/* Timeouts are in PIT ticks. The PIT runs at 100 Hz, so one tick is 10 ms. */
+#define THREAD_TICK_MS 10u
+
+/* A deadline value meaning "wait without a timeout". */
+#define THREAD_NO_DEADLINE UINT64_MAX
+
 /* Create a new kernel thread running `entry`. Returns NULL on allocation
  * failure; the caller checks the object manager afterwards. */
 thread_t *thread_create(void (*entry)(void));
 
 /* Implemented in thread_switch.S. Save the full context of the calling
  * thread into `out_ctx` and return normally; the caller resumes right after
- * the call. Used by blocking IPC to park a thread's state before sleeping. */
+ * the call. */
 void thread_save_current(thread_context_t *out_ctx);
 
 /* Implemented in thread_switch.S. Save the caller (out_ctx) and load the
@@ -56,26 +62,50 @@ void thread_switch_load(thread_context_t *in_ctx);
 /* Mark the current thread (the boot thread on entry) as RUNNING. */
 void thread_init(void);
 
-/* Yield the CPU to the next thread in the round-robin queue. Saves the
- * callee-saved registers plus the resume rip/rsp/rflags of the caller, so
- * returning from `thread_yield` happens whenever the scheduler switches back
- * to this thread. */
+/* Yield the CPU to the next READY thread in round-robin order. Returns at once
+ * if no other thread is READY. */
 void thread_yield(void);
 
-/* Timer tick (IRQ0): preempt the running thread once its quantum expires.
- * The interrupted thread's full context comes from the interrupt frame. */
+/* Timer tick (IRQ0): advances the tick count, wakes timed waiters whose
+ * deadline has passed, and preempts the running thread once its quantum
+ * expires. The interrupted thread's full context comes from the interrupt frame. */
 void thread_tick(void);
 
-/* Mark the current thread WAITING (used by blocking IPC). */
-void thread_block_current(void);
+/* Block the current thread until either thread_wake() is called on it (returns
+ * true) or the tick count reaches `deadline` (returns false). A deadline that has
+ * already passed returns false at once. THREAD_NO_DEADLINE waits for a wake only.
+ * If no other thread is READY, the CPU idles (interrupts on) until a tick or
+ * another interrupt wakes one. */
+bool thread_block_until(uint64_t deadline);
+
+/* Mark a WAITING thread READY so the scheduler runs it. Has no effect on
+ * threads that are not waiting. */
+void thread_wake(thread_t *thread);
+
+/* True while the thread is parked and has been neither woken nor timed out. */
+bool thread_is_waiting(const thread_t *thread);
+
+/* The deadline `ms` milliseconds from now, rounded up to whole ticks. */
+uint64_t thread_deadline_after_ms(uint32_t ms);
+
+/* Ticks since boot (100 Hz). */
+uint64_t thread_now(void);
+
+/* Sleep the current thread for at least `ms` milliseconds. */
+void thread_sleep_ms(uint32_t ms);
+
+/* Interrupts off for the duration of a critical section. Returns the saved flags
+ * for thread_critical_exit. The IPC code uses this so a timer tick cannot wake a
+ * thread halfway through a rendezvous. */
+uint64_t thread_critical_enter(void);
+void thread_critical_exit(uint64_t saved);
 
 /* Mark an arbitrary thread's state (READY / RUNNING / WAITING / DONE). */
 void thread_set_state(thread_t *thread, thread_state_t state);
 
-/* Hand the CPU to a thread whose context was parked via thread_save_current
- * (blocking IPC deliver). The caller marks the target thread READY first; the
- * jump lands at the parked thread's saved rip and never returns. */
-void thread_resume_context(thread_context_t *ctx, thread_t *thread);
+/* Mark the current thread DONE. It is never scheduled again. Its stack is not
+ * freed yet, so the memory is lost for the rest of the boot. */
+void thread_finish_current(void);
 
 /* Mark the current thread DONE and release it. */
 void thread_exit_current(void);

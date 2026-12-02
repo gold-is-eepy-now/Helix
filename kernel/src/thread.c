@@ -1,4 +1,4 @@
-/* thread.c — kernel threads and a simple round-robin scheduler.
+/* thread.c — kernel threads, a round-robin scheduler, and blocking waits with deadlines.
  *
  * The running thread owns a `thread_context_t`: every general-purpose
  * register plus rsp, rip and rflags. `thread_yield` saves the callee-saved
@@ -7,9 +7,14 @@
  * interrupted thread's whole context from the interrupt frame and switches
  * with the load-only entry point, since the ISR already owns the save side.
  *
- * Switching back to a thread therefore resumes it exactly where it left off,
- * with interrupts restored — whether it left off inside `thread_yield` or in
- * the middle of some other function when the timer preempted it.
+ * Only READY threads are ever switched to. A thread that is WAITING (parked in
+ * IPC) or DONE stays in the run list but is skipped, so a yield cannot resume a
+ * thread into the middle of a rendezvous it has not finished.
+ *
+ * Timed waits: a waiting thread may carry a deadline in ticks. Each timer tick
+ * (`thread_tick`) wakes the waiters whose deadline has passed and marks them
+ * timed out. When nothing else is READY, a waiting thread idles with `sti; hlt`
+ * so the timer can wake it.
  */
 #include "thread.h"
 #include "klog.h"
@@ -61,6 +66,8 @@ struct thread {
     thread_context_t ctx;
     struct thread *next;
     uint64_t ticks;
+    uint64_t wake_at;   /* deadline in ticks for a timed wait; THREAD_NO_DEADLINE otherwise */
+    bool timed_out;     /* set by thread_tick when wake_at passed */
 };
 
 /* Implemented in thread_switch.S. */
@@ -72,20 +79,50 @@ static thread_t *g_run_queue;
 static thread_t *g_current;
 static uint64_t g_next_thread_id;
 static uintptr_t g_bump_vaddr;
+static uint64_t g_now;      /* ticks since boot; advanced by thread_tick */
 
-static thread_t *rr_next(thread_t *head, thread_t *cur) {
-    thread_t *t = head;
-    while (t != NULL && t != cur) {
-        t = t->next;
+/* The next READY thread after `cur` in round-robin order, or NULL if none is READY.
+ * Scanning forward from `cur` gives every READY thread a turn in list order. */
+static thread_t *rr_next_ready(thread_t *cur) {
+    for (thread_t *t = cur->next; t != NULL; t = t->next) {
+        if (t->state == THREAD_READY) return t;
     }
-    if (t == NULL) return head;
-    thread_t *after = t->next;
-    return (after != NULL) ? after : head;
+    for (thread_t *t = g_run_queue; t != NULL && t != cur; t = t->next) {
+        if (t->state == THREAD_READY) return t;
+    }
+    return NULL;
+}
+
+/* Park the calling thread until someone makes it READY (a wake or a timeout).
+ * Runs with interrupts off on entry. Interrupts are on only while idling. */
+static void wait_for_wakeup(thread_t *cur) {
+    for (;;) {
+        if (cur->state == THREAD_READY) {
+            /* Woken before we even left the CPU (a timeout that fired during the
+             * idle loop, or a wake from another thread). Keep running. */
+            cur->state = THREAD_RUNNING;
+            return;
+        }
+        thread_t *next = rr_next_ready(cur);
+        if (next != NULL) {
+            klog_event(KLOG_SCHED, "block %llu -> %llu", (unsigned long long)cur->id,
+                       (unsigned long long)next->id);
+            next->state = THREAD_RUNNING;
+            g_current = next;
+            /* Park here; the thread that switches back to us marks us RUNNING. */
+            thread_switch_to(&cur->ctx, &next->ctx);
+            return;
+        }
+        /* Nothing is runnable: sleep until the next interrupt. A timer tick may wake
+         * a timed waiter, and the loop then switches to it. */
+        __asm__ volatile("sti; hlt; cli" : : : "memory");
+    }
 }
 
 void thread_init(void) {
     g_next_thread_id = 1;
     g_bump_vaddr = (uintptr_t)KERNEL_STACK_TOP;
+    g_now = 0;
 
     thread_t *boot = kzalloc(sizeof(thread_t));
     if (boot == NULL) return;
@@ -93,6 +130,8 @@ void thread_init(void) {
     boot->state = THREAD_RUNNING;
     boot->ticks = 0;
     boot->next = NULL;
+    boot->wake_at = THREAD_NO_DEADLINE;
+    boot->timed_out = false;
     g_run_queue = boot;
     g_current = boot;
     /* Only rip/rsp/rflags matter until the boot thread first yields, and
@@ -114,6 +153,8 @@ thread_t *thread_create(void (*entry)(void)) {
     t->id = g_next_thread_id++;
     t->state = THREAD_READY;
     t->ticks = 0;
+    t->wake_at = THREAD_NO_DEADLINE;
+    t->timed_out = false;
     t->next = g_run_queue;
     g_run_queue = t;
 
@@ -148,8 +189,8 @@ void thread_yield(void) {
     thread_t *cur = g_current;
     if (cur == NULL) return;
     uint64_t irq = irq_save_disable();
-    thread_t *next = rr_next(g_run_queue, cur);
-    if (next == cur) {
+    thread_t *next = rr_next_ready(cur);
+    if (next == NULL) {
         irq_restore(irq);
         return;
     }
@@ -165,6 +206,18 @@ void thread_yield(void) {
 }
 
 void thread_tick(void) {
+    g_now++;
+
+    /* Wake every timed waiter whose deadline has passed. This runs in interrupt
+     * context, so it only changes states. The woken thread runs on a later switch. */
+    for (thread_t *t = g_run_queue; t != NULL; t = t->next) {
+        if (t->state == THREAD_WAITING && t->wake_at <= g_now) {
+            t->timed_out = true;
+            t->wake_at = THREAD_NO_DEADLINE;
+            t->state = THREAD_READY;
+        }
+    }
+
     thread_t *cur = thread_current();
     if (cur == NULL || cur->state != THREAD_RUNNING) return;
     cur->ticks++;
@@ -175,6 +228,9 @@ void thread_tick(void) {
      * back in the middle of a process corrupts them). Keep the quantum, retry
      * on the next tick. */
     if (g_interrupt_frame[18] != SEL_KERNEL_CODE || usermode_is_active()) return;
+
+    thread_t *next = rr_next_ready(cur);
+    if (next == NULL) return;
 
     /* The timer ISR interrupted `cur`; rebuild its context from the frame so
      * the switch resumes it exactly where it was interrupted. */
@@ -204,8 +260,6 @@ void thread_tick(void) {
     ctx->cs = frame[18];  /* saved CS from interrupt frame */
     ctx->ss = frame[18];  /* SS stays same as CS in kernel mode for now */
 
-    thread_t *next = rr_next(g_run_queue, cur);
-    if (next == cur) return;
     klog_event(KLOG_SCHED, "preempt %llu -> %llu", (unsigned long long)cur->id,
                (unsigned long long)next->id);
     cur->state = THREAD_READY;
@@ -215,38 +269,70 @@ void thread_tick(void) {
     thread_switch_load(&next->ctx);
 }
 
-void thread_block_current(void) {
+bool thread_block_until(uint64_t deadline) {
     thread_t *cur = thread_current();
-    if (cur == NULL) return;
-    /* A delivery marks the parked thread READY and resumes it through the
-     * saved context; the load-only switch lands back here. Such a thread must
-     * fall through instead of parking again. */
-    if (cur->state == THREAD_READY || cur->state == THREAD_DONE) return;
+    if (cur == NULL) return false;
     uint64_t irq = irq_save_disable();
-    thread_set_state(cur, THREAD_WAITING);
-    thread_t *next = rr_next(g_run_queue, cur);
-    if (next == cur) {
+    if (deadline <= g_now) {
+        /* Already due: the caller gets its timeout without parking. */
         irq_restore(irq);
-        return;
+        return false;
     }
-    klog_event(KLOG_SCHED, "block %llu -> %llu", (unsigned long long)cur->id,
-               (unsigned long long)next->id);
-    g_current = next;
-    /* Save this thread's full state, then run next. The thread resumes here later
-     * (thread_resume_context), so its saved context must be the real one. */
-    thread_switch_to(&cur->ctx, &next->ctx);
+    cur->state = THREAD_WAITING;
+    cur->wake_at = deadline;
+    cur->timed_out = false;
+    wait_for_wakeup(cur);
+    cur->wake_at = THREAD_NO_DEADLINE;
+    bool woken = !cur->timed_out;
+    cur->timed_out = false;
     irq_restore(irq);
+    return woken;
+}
+
+void thread_wake(thread_t *thread) {
+    if (thread != NULL && thread->state == THREAD_WAITING) {
+        thread->state = THREAD_READY;
+    }
+}
+
+bool thread_is_waiting(const thread_t *thread) {
+    return thread != NULL && thread->state == THREAD_WAITING;
+}
+
+uint64_t thread_deadline_after_ms(uint32_t ms) {
+    uint64_t ticks = ((uint64_t)ms + THREAD_TICK_MS - 1) / THREAD_TICK_MS;
+    return g_now + ticks;
+}
+
+uint64_t thread_now(void) {
+    return g_now;
+}
+
+void thread_sleep_ms(uint32_t ms) {
+    (void)thread_block_until(thread_deadline_after_ms(ms));
+}
+
+uint64_t thread_critical_enter(void) {
+    return irq_save_disable();
+}
+
+void thread_critical_exit(uint64_t saved) {
+    irq_restore(saved);
 }
 
 void thread_set_state(thread_t *thread, thread_state_t state) {
     if (thread != NULL) thread->state = state;
 }
 
-void thread_resume_context(thread_context_t *ctx, thread_t *thread) {
-    irq_save_disable(); /* the resumed context restores its own IF bit */
-    klog_event(KLOG_SCHED, "resume %llu", thread ? (unsigned long long)thread->id : 0ull);
-    g_current = thread;
-    thread_switch_load(ctx);
+void thread_finish_current(void) {
+    thread_t *cur = thread_current();
+    if (cur == NULL) return;
+    uint64_t irq = irq_save_disable();
+    cur->state = THREAD_DONE;
+    klog_event(KLOG_SCHED, "thread %llu finished", (unsigned long long)cur->id);
+    /* A DONE thread is never made READY, so this never returns to the caller. */
+    wait_for_wakeup(cur);
+    irq_restore(irq);
 }
 
 void thread_exit_current(void) {

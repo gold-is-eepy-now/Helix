@@ -18,6 +18,8 @@
 #include <limine.h>
 
 #include "capability.h"
+#include "channel.h"
+#include "thread.h"
 #include "console.h"
 #include "cpu.h"
 #include "heap.h"
@@ -517,6 +519,54 @@ static void cmd_objtest(int argc, char **argv) {
     handle_table_close_all(&table);
     console_write(ok ? "  M5 object self-test: PASS\n"
                      : "  M5 object self-test: FAIL\n");
+}
+
+/* ipctest: channel timeouts and wake-ups (M8). Runs on the shell's own thread. */
+static channel_t g_ipc_channel;
+static bool g_ipc_send_ok;
+
+static bool ipctest_check(bool passed, const char *label) {
+    console_write("  ");
+    console_write(label);
+    console_write(passed ? ": ok\n" : ": FAILED\n");
+    return passed;
+}
+
+/* Sleeps 20 ms, then offers 7 on the shared channel and waits up to 1 s for it to be taken. */
+static void ipctest_sender(void) {
+    thread_sleep_ms(20);
+    g_ipc_send_ok = channel_send_timeout(&g_ipc_channel, 7, 1000);
+    thread_finish_current();
+}
+
+static void cmd_ipctest(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("Channel timeout and wake-up self-test\n");
+    bool ok = true;
+
+    channel_t quiet = {0};
+    uint64_t value = 0;
+
+    uint64_t start = thread_now();
+    bool recv_timed = channel_recv_timeout(&quiet, &value, 50);
+    uint64_t waited = thread_now() - start;
+    ok &= ipctest_check(!recv_timed, "recv on an empty channel times out");
+    ok &= ipctest_check(waited >= 5 && waited <= 6, "recv timeout waits about 50 ms");
+
+    bool send_timed = channel_send_timeout(&quiet, 1, 30);
+    ok &= ipctest_check(!send_timed, "send with no receiver times out");
+    ok &= ipctest_check(!channel_recv_timeout(&quiet, &value, 0),
+                        "a timed-out sender leaves no offer behind");
+
+    thread_t *sender = thread_create(ipctest_sender);
+    ok &= ipctest_check(sender != NULL, "sender thread is created");
+    g_ipc_send_ok = false;
+    bool got = channel_recv_timeout(&g_ipc_channel, &value, 1000);
+    ok &= ipctest_check(got && value == 7, "parked receiver is woken with the sent value");
+    ok &= ipctest_check(g_ipc_send_ok, "the sleeping sender completes its rendezvous");
+
+    console_write(ok ? "ipctest: PASS\n" : "ipctest: FAIL\n");
 }
 
 static void cmd_captest(int argc, char **argv) {
@@ -2786,6 +2836,7 @@ const command_t helix_commands[] = {
     {"objects", "show object manager statistics",        cmd_objects},
     {"objtest", "exercise objects and handles",          cmd_objtest},
     {"captest", "exercise capability rights and revocation", cmd_captest},
+    {"ipctest", "channel timeouts and wake-ups self-test", cmd_ipctest},
     {"ticks",   "show the PIT timer tick count",         cmd_ticks},
     {"swint",   "software-trigger the timer vector",      cmd_swint},
     {"pitcount","read the raw PIT counter (diagnostic)",  cmd_pitcount},

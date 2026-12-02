@@ -1,11 +1,10 @@
-/* channel.c — rendezvous channels for kernel threads.
+/* channel.c — rendezvous channels for kernel threads, with timeouts.
  *
- * The channel holds at most one outstanding message. `channel_send` either
- * delivers to a parked receiver or parks the sender (saving its full context
- * via thread_save_current so it can be resumed later). `channel_recv` either
- * takes the parked sender's value or parks the receiver. The delivery paths
- * hand the CPU over with thread_resume_context, which never returns for the
- * delivering side; the consuming side simply returns to its caller.
+ * Every operation runs inside a thread critical section (interrupts off), so a timer
+ * tick cannot wake a parked thread halfway through a hand-over. A waiter that timed
+ * out is READY but still pointed to by the channel. Before a value is handed over,
+ * each side checks that the other is still WAITING, and treats a timed-out party as
+ * absent.
  */
 #include "channel.h"
 
@@ -28,45 +27,85 @@ void channel_init(void) {
     g_channel = &g_default_channel;
 }
 
-void channel_send(channel_t *channel, uint64_t value) {
-    if (channel->receiver_waiting != NULL) {
-        /* A receiver is parked: deliver and let it run. */
-        struct thread *receiver = channel->receiver_waiting;
-        channel->receiver_waiting = NULL;
-        channel->sender_value = value;
-        thread_set_state(receiver, THREAD_READY);
-        thread_set_state(thread_current(), THREAD_READY);
-        thread_resume_context(&channel->receiver_ctx, receiver);
-        /* thread_resume_context never returns; the receiver owns the CPU. */
+static bool channel_send_until(channel_t *ch, uint64_t value, uint64_t deadline) {
+    uint64_t irq = thread_critical_enter();
+
+    if (ch->receiver_waiting != NULL) {
+        thread_t *receiver = ch->receiver_waiting;
+        ch->receiver_waiting = NULL;
+        if (thread_is_waiting(receiver)) {
+            /* Hand the value over and keep running: the receiver resumes when scheduled. */
+            *ch->receiver_out = value;
+            thread_wake(receiver);
+            thread_critical_exit(irq);
+            return true;
+        }
+        /* That receiver's timeout already fired: it is gone, so park as usual. */
     }
 
-    struct thread *sender = thread_current();
-    channel->sender_waiting = sender;
-    channel->sender_value = value;
-    thread_set_state(sender, THREAD_WAITING);
-    thread_save_current(&channel->sender_ctx);
-    thread_block_current();
+    if (ch->sender_waiting != NULL) {
+        if (thread_is_waiting(ch->sender_waiting)) {
+            thread_critical_exit(irq); /* another sender is parked: busy */
+            return false;
+        }
+        ch->sender_waiting = NULL;     /* stale: its timeout already fired */
+    }
+
+    ch->sender_waiting = thread_current();
+    ch->sender_value = value;
+    bool done = thread_block_until(deadline);
+    if (!done && ch->sender_waiting == thread_current()) {
+        ch->sender_waiting = NULL;     /* timed out: withdraw the offer */
+    }
+    thread_critical_exit(irq);
+    return done;
+}
+
+static bool channel_recv_until(channel_t *ch, uint64_t *out, uint64_t deadline) {
+    uint64_t irq = thread_critical_enter();
+
+    if (ch->sender_waiting != NULL) {
+        thread_t *sender = ch->sender_waiting;
+        ch->sender_waiting = NULL;
+        if (thread_is_waiting(sender)) {
+            *out = ch->sender_value;
+            thread_wake(sender);
+            thread_critical_exit(irq);
+            return true;
+        }
+        /* That sender timed out: ignore its stale offer and park. */
+    }
+
+    if (ch->receiver_waiting != NULL) {
+        if (thread_is_waiting(ch->receiver_waiting)) {
+            thread_critical_exit(irq); /* another receiver is parked: busy */
+            return false;
+        }
+        ch->receiver_waiting = NULL;   /* stale: its timeout already fired */
+    }
+
+    ch->receiver_waiting = thread_current();
+    ch->receiver_out = out;
+    bool done = thread_block_until(deadline);
+    if (!done && ch->receiver_waiting == thread_current()) {
+        ch->receiver_waiting = NULL;   /* timed out: withdraw the request */
+    }
+    thread_critical_exit(irq);
+    return done;
+}
+
+void channel_send(channel_t *channel, uint64_t value) {
+    (void)channel_send_until(channel, value, THREAD_NO_DEADLINE);
 }
 
 bool channel_recv(channel_t *channel, uint64_t *out) {
-    if (channel->sender_waiting != NULL) {
-        /* A sender is parked with a value: take it. */
-        struct thread *sender = channel->sender_waiting;
-        channel->sender_waiting = NULL;
-        *out = channel->sender_value;
-        thread_set_state(sender, THREAD_READY);
-        return true;
-    }
+    return channel_recv_until(channel, out, THREAD_NO_DEADLINE);
+}
 
-    struct thread *receiver = thread_current();
-    channel->receiver_waiting = receiver;
-    thread_set_state(receiver, THREAD_WAITING);
-    thread_save_current(&channel->receiver_ctx);
-    thread_block_current();
-    /* Fall-through is only reachable when a delivery resumed us: the deliver
-     * path marks the receiver READY, so thread_block_current fell through
-     * instead of parking. Consume the delivered value and return to caller. */
-    *out = channel->sender_value;
-    thread_set_state(receiver, THREAD_RUNNING);
-    return true;
+bool channel_send_timeout(channel_t *channel, uint64_t value, uint32_t timeout_ms) {
+    return channel_send_until(channel, value, thread_deadline_after_ms(timeout_ms));
+}
+
+bool channel_recv_timeout(channel_t *channel, uint64_t *out, uint32_t timeout_ms) {
+    return channel_recv_until(channel, out, thread_deadline_after_ms(timeout_ms));
 }

@@ -354,6 +354,7 @@ shows it; typing `myprog arg1 arg2` runs it.
 | `objects` | live object count and kernel handle-table usage |
 | `objtest` | self-test for object references, handle rights and closing |
 | `captest` | self-test for capability derivation, rights checks and revocation, including denial cases |
+| `ipctest` | self-test for channel timeouts and wake-ups: an empty receive times out, a timed-out send leaves nothing pending, a sleeping sender wakes a parked receiver |
 | `ticks` / `uptime` | PIT timer progress and time since boot |
 | `uptime` | seconds and milliseconds since boot |
 | `date` | current calendar date and time in UTC (`Mon Nov  2 21:34:26 UTC 2026`) |

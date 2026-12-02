@@ -153,6 +153,8 @@ Also, in the same change:
 - **Implemented:** kernel threads with a round-robin scheduler and timer
   preemption via saved context switches — M7, machine-tested via the boot and
   shell suites.
+- **Implemented (M8 timeouts, QEMU-tested only):** `channel_send_timeout`/`channel_recv_timeout` and
+  `thread_block_until`: a timer tick wakes timed waiters, and only READY threads are scheduled. Checked by the `ipctest` shell command in `tests/shell-test.py`.
 - **Implemented (M9):** `int $0x80` syscalls, ring-3 entry and exit,
   a console input syscall, an ELF64 loader for static `ET_EXEC` images, process
   teardown on exit, userland file I/O on the ext4 root (`open`/`read`/`write`/
