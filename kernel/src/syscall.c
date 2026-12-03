@@ -178,18 +178,19 @@ static uint64_t handle_thread_yield(uint64_t a1, uint64_t a2, uint64_t a3, uint6
     return 0;
 }
 
+/* Ring-3 channel calls are disabled until channels are reached through object handles.
+ * The old code took the channel as a raw kernel pointer from user space and, for recv,
+ * wrote through a user address that was never checked. Any process could make the
+ * kernel read or write memory at an address of its choosing. Until the handle-based
+ * ABI exists, both calls fail without touching the arguments. */
 static uint64_t handle_channel_send(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
-    (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    channel_send((channel_t *)(uintptr_t)a1, a2);
-    return 0;
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    return UINT64_MAX;
 }
 
 static uint64_t handle_channel_recv(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
-    (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    if (!channel_recv((channel_t *)(uintptr_t)a1, (uint64_t *)a2)) {
-        return UINT64_MAX;
-    }
-    return 0;
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    return UINT64_MAX;
 }
 
 static uint64_t handle_handle_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {

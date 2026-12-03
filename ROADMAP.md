@@ -184,8 +184,15 @@ frame and hands the run queue to the next thread.
 `[thread] receiver got value=42 ok=1` (the rendezvous demo) and the `ipctest`
 command (an empty receive times out, a timed-out send leaves nothing pending, a
 sleeping sender wakes a parked receiver) are both checked. Not covered: a sender
-and receiver timing out at the same instant, and ring-3 `SYS_CHANNEL_*` calls
-(they still block with no timeout).
+and receiver timing out at the same instant.
+
+**Ring-3 channels are not finished.** `SYS_CHANNEL_SEND` and `SYS_CHANNEL_RECV`
+take a raw kernel pointer from user space and write through an unchecked user
+address. They now return an error and touch nothing (`kernel/src/syscall.c`). They
+need a handle-based ABI: channels reached through object handles with rights, a
+checked user buffer for recv, and a timeout argument. Two design points are open:
+which handle table a process uses, and whether a process blocked in a syscall may
+let kernel threads run.
 
 ## M9 — User space 🚧
 
