@@ -186,13 +186,29 @@ command (an empty receive times out, a timed-out send leaves nothing pending, a
 sleeping sender wakes a parked receiver) are both checked. Not covered: a sender
 and receiver timing out at the same instant.
 
-**Ring-3 channels are not finished.** `SYS_CHANNEL_SEND` and `SYS_CHANNEL_RECV`
-take a raw kernel pointer from user space and write through an unchecked user
-address. They now return an error and touch nothing (`kernel/src/syscall.c`). They
-need a handle-based ABI: channels reached through object handles with rights, a
-checked user buffer for recv, and a timeout argument. Two design points are open:
-which handle table a process uses, and whether a process blocked in a syscall may
-let kernel threads run.
+**Ring-3 channel ABI (handle-based).** `SYS_CHANNEL_CREATE` (38), `SYS_CHANNEL_SEND`
+and `SYS_CHANNEL_RECV` take a channel handle, not a raw pointer. Each process has its
+own handle table (`kernel/src/uhandle.c`), saved and restored around nested `execve`
+like the file-descriptor table. Send and receive check the handle's rights
+(`OBJECT_RIGHT_WRITE` / `OBJECT_RIGHT_READ`), and a receive buffer must pass
+`usermem_valid()`, so a kernel address is refused. Both calls take a timeout in
+milliseconds (`HELIX_CHANNEL_WAIT_FOREVER` waits without one). The
+`chantest` program (`userspace/bin/chantest.c`) runs these checks from ring 3, and
+`tests/shell-test.py` checks its results in the userland shell.
+
+Design choices made: each process has its own handle table; a process blocked in a
+channel call idles the CPU rather than switching to kernel threads.
+
+Tested under QEMU/TCG only (not KVM, not on hardware): creating a channel, a timed
+receive that expires, a send with no receiver failing at once, a read-only handle
+refused for send, a kernel address refused as a receive buffer, a handle not in the
+table refused, and a closed handle refused.
+
+Not tested: a successful ring-3 rendezvous (no second process runs concurrently yet),
+a sender and receiver timing out at the same instant, and a ring-3 blocked receive
+waking on a real partner. Known gap, not fixed: `SYS_OBJECT_LOOKUP` finds an object
+by its global id, so a process can reach an object without a handle. That is a
+capability bypass to close before the capability model is complete.
 
 ## M9 — User space 🚧
 

@@ -16,6 +16,7 @@
 #include "kstring.h"
 #include "pmm.h"
 #include "ufile.h"
+#include "uhandle.h"
 #include "userprogs.h"
 #include "vmm.h"
 
@@ -370,6 +371,9 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
     uint64_t caller_rsp0 = gdt_get_rsp0();
     ufile_state_t caller_fds;
     ufile_save(&caller_fds);
+    /* The caller's handles (about 1 KB) are kept on this stack; nesting depth is capped by
+     * SPAWN_MAX_DEPTH. Every return before the child starts leaves the table untouched. */
+    handle_table_t caller_handles;
 
     uint64_t child_save[8];
     vmm_as_t *as = vmm_create_as();
@@ -402,6 +406,7 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
 
     /* The child starts with no open files and its own heap. */
     ufile_reset();
+    uhandle_save(&caller_handles);
     g_proc_pages = up;
     g_brk = USER_HEAP_BASE;
     g_save = child_save;
@@ -417,6 +422,8 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
     vmm_switch_as(&caller_as);
     free_user_pages(up);
     vmm_destroy_as(as);
+    uhandle_reset();                 /* the child's remaining handles are released */
+    uhandle_restore(&caller_handles);
     ufile_restore(&caller_fds);
     g_env = *caller_env;
     kfree(caller_env);

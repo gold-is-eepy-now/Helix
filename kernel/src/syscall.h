@@ -61,6 +61,7 @@ enum {
     SYSCALL_TRUNCATE,      /* truncate(path, size) -> 0, or -1 */
     SYSCALL_NET_PING,      /* net_ping(ipv4 as big-endian u32, seq, timeout_ms) -> rtt in us, or -1 */
     SYSCALL_NET_RESOLVE,   /* net_resolve(name) -> ipv4 as big-endian u32, -1 not found, -2 no answer */
+    SYSCALL_CHANNEL_CREATE,   /* channel_create() -> handle in the process table, or -1 */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */

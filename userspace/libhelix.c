@@ -252,8 +252,9 @@ handle_t helix_handle_duplicate(handle_t source, uint32_t reduced_rights)
 
 bool helix_handle_close(handle_t handle)
 {
+    /* The kernel returns 0 on success and UINT64_MAX on failure, so true means success. */
     uint64_t result = helix_syscall(SYS_HANDLE_CLOSE, (uint64_t)handle, 0, 0, 0, 0, 0, 0);
-    return result != 0;
+    return result == 0;
 }
 
 void *helix_object_lookup(uint64_t object_id)
@@ -320,21 +321,26 @@ void *helix_thread_create(void (*entry)(void))
 
 /* -- Channel IPC ----------------------------------------------------------- */
 
-int helix_channel_send(handle_t channel, void *msg, size_t size)
+handle_t helix_channel_create(void)
 {
-    uint64_t result = helix_syscall(SYS_CHANNEL_SEND,
-                                    (uint64_t)channel,
-                                    (uint64_t)(uintptr_t)msg,
-                                    (uint64_t)size, 0, 0, 0, 0);
-    return (int)result;
+    uint64_t result = helix_syscall(SYS_CHANNEL_CREATE, 0, 0, 0, 0, 0, 0, 0);
+    if (result == (uint64_t)-1) return 0;
+    return (handle_t)result;
 }
 
-long helix_channel_recv(handle_t channel, void *buf, size_t size)
+int helix_channel_send(handle_t channel, uint64_t value, uint32_t timeout_ms)
+{
+    uint64_t result = helix_syscall(SYS_CHANNEL_SEND,
+                                    (uint64_t)channel, value, (uint64_t)timeout_ms, 0, 0, 0, 0);
+    return result == 0 ? 0 : -1;
+}
+
+int helix_channel_recv(handle_t channel, uint64_t *value, uint32_t timeout_ms)
 {
     uint64_t result = helix_syscall(SYS_CHANNEL_RECV,
-                                    (uint64_t)channel,
-                                    (uint64_t)(uintptr_t)buf, 0, 0, 0, 0, 0);
-    return (long)result;
+                                    (uint64_t)channel, (uint64_t)(uintptr_t)value,
+                                    (uint64_t)timeout_ms, 0, 0, 0, 0);
+    return result == 0 ? 0 : -1;
 }
 
 /* -- String / utility ------------------------------------------------------ */

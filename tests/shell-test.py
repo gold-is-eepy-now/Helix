@@ -413,6 +413,16 @@ def main():
         ser.send("args one two\n")
         check("shell runs /bin/args with argc", "args: argc=3")
         check("shell passes argv[2] to the child", "args: argv[2]=two")
+        # M8 ring 3: the channel ABI through process handles (userspace/bin/chantest.c).
+        # Runs in the userland shell: only it starts /bin programs.
+        ser.send("chantest\n")
+        check("chantest: create a channel", "ring 3: create a channel: ok")
+        check("chantest: a timed recv on an empty channel expires", "ring 3: recv on an empty channel times out: ok")
+        check("chantest: a read-only handle cannot send", "ring 3: send through a read-only handle is refused: ok")
+        check("chantest: a kernel address is refused as a recv buffer", "ring 3: recv into a kernel address is refused: ok")
+        check("chantest: an unknown handle is refused", "ring 3: a handle not in the table is refused: ok")
+        check("chantest: a closed handle is refused", "ring 3: a closed handle is refused: ok")
+        check("chantest reaches its passing result", "chantest: PASS")
         ser.send("nosuchprog\n")
         check("shell reports a program it cannot find", "unknown command: nosuchprog")
         # M9 environment: envp is built on the stack next to argv. The kernel gives
@@ -721,6 +731,7 @@ def main():
         check("ipctest: parked receiver is woken with the value", "parked receiver is woken with the sent value: ok")
         check("ipctest: sleeping sender completes", "the sleeping sender completes its rendezvous: ok")
         check("ipctest reaches its passing result", "ipctest: PASS")
+
 
         ser.send("captest\n")
         check("captest creates and derives capabilities",

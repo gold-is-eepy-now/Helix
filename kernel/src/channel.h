@@ -19,6 +19,9 @@
 
 #include "thread.h"
 
+/* Timeout argument meaning "wait without a timeout" (ring-3 ABI). */
+#define CHANNEL_WAIT_FOREVER UINT32_MAX
+
 typedef struct channel {
     struct thread *sender_waiting;   /* parked sender, or NULL */
     uint64_t sender_value;           /* the value it is offering */

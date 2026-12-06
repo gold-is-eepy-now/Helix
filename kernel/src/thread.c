@@ -103,7 +103,10 @@ static void wait_for_wakeup(thread_t *cur) {
             cur->state = THREAD_RUNNING;
             return;
         }
-        thread_t *next = rr_next_ready(cur);
+        /* While a user process is running, its address space and kernel stack are global
+         * state that a switch would leave behind. So a process that blocks idles in place
+         * instead of letting kernel threads run. */
+        thread_t *next = usermode_is_active() ? NULL : rr_next_ready(cur);
         if (next != NULL) {
             klog_event(KLOG_SCHED, "block %llu -> %llu", (unsigned long long)cur->id,
                        (unsigned long long)next->id);

@@ -88,6 +88,7 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_TRUNCATE           35   /* truncate(path, size) */
 #define SYS_NET_PING           36   /* net_ping(ipv4_be, seq, timeout_ms) -> rtt in us, or -1 */
 #define SYS_NET_RESOLVE        37   /* net_resolve(name) -> ipv4_be, -1 not found, -2 no answer */
+#define SYS_CHANNEL_CREATE     38   /* channel_create() -> handle, or -1 */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
 struct helix_stat {
@@ -186,8 +187,13 @@ void helix_yield(void);
 void *helix_thread_create(void (*entry)(void));
 
 /* Channel IPC. */
-int helix_channel_send(handle_t channel, void *msg, size_t size);
-long helix_channel_recv(handle_t channel, void *buf, size_t size);
+/* Channels: each message is one 64-bit word. A timeout in milliseconds, or
+ * HELIX_CHANNEL_WAIT_FOREVER to wait without a limit. Send and receive return 0 on success
+ * and -1 on error or timeout. */
+#define HELIX_CHANNEL_WAIT_FOREVER 0xFFFFFFFFu
+handle_t helix_channel_create(void);
+int helix_channel_send(handle_t channel, uint64_t value, uint32_t timeout_ms);
+int helix_channel_recv(handle_t channel, uint64_t *value, uint32_t timeout_ms);
 
 /* Size of a block returned by helix_malloc (its usable bytes). */
 size_t helix_msize(void *p);

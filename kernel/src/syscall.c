@@ -28,6 +28,7 @@
 #include "klog.h"
 #include "thread.h"
 #include "channel.h"
+#include "uhandle.h"
 #include "usermode.h"
 #include "vmm.h"
 #include "ext4.h"
@@ -52,6 +53,7 @@ static uint64_t handle_thread_exit(uint64_t a1, uint64_t a2, uint64_t a3, uint64
 static uint64_t handle_thread_yield(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_channel_send(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_channel_recv(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_channel_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_duplicate(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
@@ -73,6 +75,7 @@ static uint64_t handle_fd_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
 static uint64_t handle_lseek(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 
 void syscall_init(void) {
+    uhandle_init();
     for (size_t i = 0; i < 64u; i++) {
         syscall_table[i] = NULL;
     }
@@ -87,6 +90,7 @@ void syscall_init(void) {
     syscall_table[SYSCALL_THREAD_YIELD]  = handle_thread_yield;
     syscall_table[SYSCALL_CHANNEL_SEND]  = handle_channel_send;
     syscall_table[SYSCALL_CHANNEL_RECV]  = handle_channel_recv;
+    syscall_table[SYSCALL_CHANNEL_CREATE] = handle_channel_create;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -178,24 +182,77 @@ static uint64_t handle_thread_yield(uint64_t a1, uint64_t a2, uint64_t a3, uint6
     return 0;
 }
 
-/* Ring-3 channel calls are disabled until channels are reached through object handles.
- * The old code took the channel as a raw kernel pointer from user space and, for recv,
- * wrote through a user address that was never checked. Any process could make the
- * kernel read or write memory at an address of its choosing. Until the handle-based
- * ABI exists, both calls fail without touching the arguments. */
-static uint64_t handle_channel_send(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+/* Ring-3 channels. A channel is an object, and a process reaches it only through a handle in
+ * its own table, so the rights on the handle decide what may be done. The message is one
+ * 64-bit word. A timeout of CHANNEL_WAIT_FOREVER waits without a limit. While a process
+ * waits, only that process runs (thread.c, wait_for_wakeup), so a timeout is the only way
+ * out unless the partner is another process. */
+static bool channel_timeout_arg(uint64_t a3, bool *forever, uint32_t *ms) {
+    if (a3 > CHANNEL_WAIT_FOREVER) return false;
+    *forever = (a3 == CHANNEL_WAIT_FOREVER);
+    *ms = (uint32_t)a3;
+    return true;
+}
+
+static uint64_t handle_channel_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    return UINT64_MAX;
+    object_t *obj = object_create(OBJECT_TYPE_CHANNEL, sizeof(channel_t), NULL);
+    if (obj == NULL) return UINT64_MAX;
+    handle_t h = handle_create(uhandle_table(), obj,
+                               OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_DUPLICATE |
+                               OBJECT_RIGHT_INSPECT);
+    /* The handle table holds its own reference now; drop the one object_create returned. */
+    object_release(obj);
+    if (h == 0) return UINT64_MAX;
+    return h;
+}
+
+static uint64_t handle_channel_send(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a4; (void)a5; (void)a6; (void)a7;
+    bool forever = false;
+    uint32_t ms = 0;
+    if (!channel_timeout_arg(a3, &forever, &ms)) return UINT64_MAX;
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a1, OBJECT_RIGHT_WRITE, OBJECT_TYPE_CHANNEL);
+    if (obj == NULL) return UINT64_MAX;
+    channel_t *ch = (channel_t *)object_payload(obj);
+    bool ok;
+    if (forever) {
+        channel_send(ch, a2);
+        ok = true;
+    } else {
+        ok = channel_send_timeout(ch, a2, ms);
+    }
+    object_release(obj);
+    return ok ? 0 : UINT64_MAX;
 }
 
 static uint64_t handle_channel_recv(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    return UINT64_MAX;
+    (void)a4; (void)a5; (void)a6; (void)a7;
+    bool forever = false;
+    uint32_t ms = 0;
+    if (!channel_timeout_arg(a3, &forever, &ms)) return UINT64_MAX;
+    /* Check the destination before blocking: a bad pointer must not wait for a message. */
+    if (!usermem_valid(a2, sizeof(uint64_t), true)) return UINT64_MAX;
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a1, OBJECT_RIGHT_READ, OBJECT_TYPE_CHANNEL);
+    if (obj == NULL) return UINT64_MAX;
+    channel_t *ch = (channel_t *)object_payload(obj);
+    /* Receive into a kernel variable; the user copy happens only once a message arrived. */
+    uint64_t value = 0;
+    bool ok;
+    if (forever) {
+        ok = channel_recv(ch, &value);
+    } else {
+        ok = channel_recv_timeout(ch, &value, ms);
+    }
+    object_release(obj);
+    if (!ok) return UINT64_MAX;
+    if (!usermem_copy_out(a2, &value, sizeof(value))) return UINT64_MAX;
+    return 0;
 }
 
 static uint64_t handle_handle_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    handle_t h = handle_create(object_kernel_handles(),
+    handle_t h = handle_create(uhandle_table(),
                                object_lookup(a1), (uint32_t)a2);
     if (h == 0) return UINT64_MAX;
     return h;
@@ -203,7 +260,7 @@ static uint64_t handle_handle_create(uint64_t a1, uint64_t a2, uint64_t a3, uint
 
 static uint64_t handle_handle_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    if (!handle_close(object_kernel_handles(), (handle_t)a1)) {
+    if (!handle_close(uhandle_table(), (handle_t)a1)) {
         return UINT64_MAX;
     }
     return 0;
@@ -211,7 +268,7 @@ static uint64_t handle_handle_close(uint64_t a1, uint64_t a2, uint64_t a3, uint6
 
 static uint64_t handle_handle_duplicate(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    handle_t h = handle_duplicate(object_kernel_handles(),
+    handle_t h = handle_duplicate(uhandle_table(),
                                   (handle_t)a1, (uint32_t)a2);
     if (h == 0) return UINT64_MAX;
     return h;
@@ -219,7 +276,7 @@ static uint64_t handle_handle_duplicate(uint64_t a1, uint64_t a2, uint64_t a3, u
 
 static uint64_t handle_handle_get(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    object_t *obj = handle_get(object_kernel_handles(),
+    object_t *obj = handle_get(uhandle_table(),
                                (handle_t)a1, (uint32_t)a2,
                                OBJECT_TYPE_NONE);
     if (obj == NULL) return UINT64_MAX;
@@ -235,10 +292,12 @@ static uint64_t handle_object_lookup(uint64_t a1, uint64_t a2, uint64_t a3, uint
     return a1;
 }
 
+/* Retain and release used to take a raw kernel object pointer from user space, so a
+ * process could free or pin any kernel object. They are disabled until object references
+ * are handles. */
 static uint64_t handle_object_release(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    object_release((object_t *)(uintptr_t)a1);
-    return 0;
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    return UINT64_MAX;
 }
 
 static uint64_t handle_object_count(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
@@ -256,9 +315,8 @@ static uint64_t handle_object_create(uint64_t a1, uint64_t a2, uint64_t a3, uint
 
 static uint64_t handle_object_retain(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    if (!object_retain((object_t *)(uintptr_t)a1)) {
-        return UINT64_MAX;
-    }
+    (void)a1;
+    return UINT64_MAX;
     return 0;
 }
 

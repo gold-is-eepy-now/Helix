@@ -396,9 +396,10 @@ shows it; typing `myprog arg1 arg2` runs it.
 | `fetch <http://host[:port]/path>` | HTTP/1.1 GET: prints the status, body length and content type, and the redirect target if there is one. Only `http://`; `https://` is refused for now. Example: `fetch http://10.0.2.2:8766/index.html` |
 | `dhcp` | get an address, mask, router and DNS server from a DHCP server, replacing the static configuration. Runs when asked, not at boot |
 
-The ring-3 `/bin/ping <a.b.c.d>` does the same through `SYS_NET_PING` (syscall 36): the kernel sends and times each echo, and the program prints the results. `/bin/nslookup <name>` asks the kernel to resolve a name (`SYS_NET_RESOLVE`, syscall 37).
 | `halt` | halt the machine (you may close the QEMU window) |
 | `reboot` | reset the machine |
+
+The ring-3 `/bin/ping <a.b.c.d>` does the same through `SYS_NET_PING` (syscall 36): the kernel sends and times each echo, and the program prints the results. `/bin/nslookup <name>` asks the kernel to resolve a name (`SYS_NET_RESOLVE`, syscall 37). `/bin/chantest` is a ring-3 self-test of the channel calls (`SYS_CHANNEL_CREATE` 38, `SYS_CHANNEL_SEND` 9, `SYS_CHANNEL_RECV` 10); run it from the userland shell, since only that shell starts `/bin` programs.
 
 ### The `sysinfo` panel
 

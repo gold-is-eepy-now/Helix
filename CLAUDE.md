@@ -155,7 +155,7 @@ Also, in the same change:
   shell suites.
 - **Implemented (M8 timeouts, QEMU-tested only):** `channel_send_timeout`/`channel_recv_timeout` and
   `thread_block_until`: a timer tick wakes timed waiters, and only READY threads are scheduled. Checked by the `ipctest` shell command in `tests/shell-test.py`.
-  Ring-3 `SYS_CHANNEL_SEND`/`SYS_CHANNEL_RECV` are disabled (they return an error): they used raw kernel pointers and unchecked user addresses.
+- **Implemented (M8 ring-3 channel ABI, QEMU/TCG-tested only):** `SYS_CHANNEL_CREATE`, `SYS_CHANNEL_SEND` and `SYS_CHANNEL_RECV` take object handles from a per-process handle table (`uhandle.c`), check rights, check the receive buffer with `usermem_valid()`, and take a timeout in ms. Tested by `/bin/chantest` in the userland shell: create, timed receive expiry, rights refusal, kernel-address refusal, unknown and closed handles. Not tested: a successful ring-3 rendezvous (no concurrent partner process), a same-instant timeout race. Known gap: `SYS_OBJECT_LOOKUP` reaches objects by global id without a handle (capability bypass, not fixed).
 - **Implemented (M9):** `int $0x80` syscalls, ring-3 entry and exit,
   a console input syscall, an ELF64 loader for static `ET_EXEC` images, process
   teardown on exit, userland file I/O on the ext4 root (`open`/`read`/`write`/
