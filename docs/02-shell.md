@@ -399,7 +399,7 @@ shows it; typing `myprog arg1 arg2` runs it.
 | `halt` | halt the machine (you may close the QEMU window) |
 | `reboot` | reset the machine |
 
-The ring-3 `/bin/ping <a.b.c.d>` does the same through `SYS_NET_PING` (syscall 36): the kernel sends and times each echo, and the program prints the results. `/bin/nslookup <name>` asks the kernel to resolve a name (`SYS_NET_RESOLVE`, syscall 37). `/bin/chantest` is a ring-3 self-test of the channel calls (`SYS_CHANNEL_CREATE` 38, `SYS_CHANNEL_SEND` 9, `SYS_CHANNEL_RECV` 10); run it from the userland shell, since only that shell starts `/bin` programs.
+The ring-3 `/bin/ping <a.b.c.d>` does the same through `SYS_NET_PING` (syscall 36): the kernel sends and times each echo, and the program prints the results. `/bin/nslookup <name>` asks the kernel to resolve a name (`SYS_NET_RESOLVE`, syscall 37). `/bin/libctest` checks the C library subset (`strdup`, `strstr`, `fseek`/`ftell`) and the timer-based `sleep`. `/bin/chantest` is a ring-3 self-test of the channel calls (`SYS_CHANNEL_CREATE` 38, `SYS_CHANNEL_SEND` 9, `SYS_CHANNEL_RECV` 10); run it from the userland shell, since only that shell starts `/bin` programs.
 
 ### The `sysinfo` panel
 

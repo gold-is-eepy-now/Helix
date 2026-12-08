@@ -257,12 +257,23 @@ capability bypass to close before the capability model is complete.
   `getenv`, `setenv`, `unsetenv`; kernel-shell `export`/`unset`; `/bin/env`
   prints the environment. Default `PATH=/bin` and `HOME=/`. Machine-tested
   (`tests/shell-test.py`).
+- ✅ Timer-based sleep and an uptime clock: `SYS_SLEEP_MS` (39) parks the caller on
+  the scheduler's deadline (capped at 60 s) instead of spinning; `SYS_UPTIME_MS`
+  (40) returns ms since boot in 10 ms steps. `sleep()` in libc now uses the
+  syscall. Tested by `/bin/libctest` in the userland shell, which also checks
+  that the uptime clock advances by the full wait.
+- ✅ C library checks from ring 3 (`/bin/libctest`): `strdup`, `strndup`,
+  `strstr` (found, missing, empty needle), and `fopen`/`fseek`/`ftell`/`fgetc`
+  on a file on the root. These were already implemented; this is their first
+  machine test.
 
 **M9 exit gate:** not yet passed. Done: ring-3 processes, the ELF loader,
 userland file I/O, brk, nested `execve` with argv and envp, `/bin` installed at
-boot, `init` starting `/bin/sh`, the environment, and a C runtime subset.
-Still missing: a complete C library (only the subset above; `strdup`, `strstr`,
-`sleep`, `fseek`/`ftell` and others are absent).
+boot, `init` starting `/bin/sh`, the environment, the timer-based sleep, and a C
+runtime subset with its own machine test. Still missing: a complete C library.
+The subset has no `ctype.h`, `time.h`, `qsort`/`bsearch`, `strtoul`, math, or
+`setjmp`, and `fopen` reads and writes files only (no `freopen`, `setvbuf`, or
+buffering). There is also no fork, and only one ring-3 process runs at a time.
 
 ## M10 — Driver framework and isolated drivers 🚧
 

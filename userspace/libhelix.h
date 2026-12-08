@@ -89,6 +89,8 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_NET_PING           36   /* net_ping(ipv4_be, seq, timeout_ms) -> rtt in us, or -1 */
 #define SYS_NET_RESOLVE        37   /* net_resolve(name) -> ipv4_be, -1 not found, -2 no answer */
 #define SYS_CHANNEL_CREATE     38   /* channel_create() -> handle, or -1 */
+#define SYS_SLEEP_MS           39   /* sleep_ms(ms): timer-based, at least ms */
+#define SYS_UPTIME_MS          40   /* uptime_ms() -> ms since boot */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
 struct helix_stat {
@@ -184,6 +186,10 @@ int64_t helix_spawn(const char *path, char *const argv[]);
  * NULL for envp gives the child this process's environment, as helix_spawn does. */
 int64_t helix_spawn_env(const char *path, char *const argv[], char *const envp[]);
 void helix_yield(void);
+/* Sleep at least `ms` milliseconds (timer-based, 10 ms resolution). */
+void helix_sleep_ms(uint32_t ms);
+/* Milliseconds since boot, in 10 ms steps. */
+uint64_t helix_uptime_ms(void);
 void *helix_thread_create(void (*entry)(void));
 
 /* Channel IPC. */

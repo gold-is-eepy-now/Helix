@@ -423,6 +423,15 @@ def main():
         check("chantest: an unknown handle is refused", "ring 3: a handle not in the table is refused: ok")
         check("chantest: a closed handle is refused", "ring 3: a closed handle is refused: ok")
         check("chantest reaches its passing result", "chantest: PASS")
+        # M9 C library: strdup/strndup/strstr, fseek/ftell on a file, and a timer-based sleep
+        # measured against the uptime clock (userspace/bin/libctest.c).
+        ser.send("libctest\n")
+        check("libctest: strdup copies a string", "strdup copies a string: ok")
+        check("libctest: strstr finds a substring", "strstr finds a substring: ok")
+        check("libctest: fseek and ftell agree on a file", "fseek to end and ftell reports the size (10): ok")
+        check("libctest: sleep_ms waits by the uptime clock", "sleep_ms(50) waits at least 50 ms by the uptime clock: ok")
+        check("libctest: sleep(1) waits one second", "sleep(1) waits at least one second: ok")
+        check("libctest reaches its passing result", "libctest: PASS")
         ser.send("nosuchprog\n")
         check("shell reports a program it cannot find", "unknown command: nosuchprog")
         # M9 environment: envp is built on the stack next to argv. The kernel gives

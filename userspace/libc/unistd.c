@@ -64,12 +64,8 @@ int open(const char *path, int flags) {
 }
 
 unsigned int sleep(unsigned int seconds) {
-    /* ponytail: spin-yield loop, upgrade when timer/sleep syscall added */
-    for (unsigned int s = 0; s < seconds; s++) {
-        for (volatile uint64_t i = 0; i < 50000000ULL; i++) {
-        }
-        helix_yield();
-    }
+    /* One timer-based wait. The kernel caps a single sleep at 60 s. */
+    helix_sleep_ms((uint32_t)seconds * 1000u);
     return 0;
 }
 

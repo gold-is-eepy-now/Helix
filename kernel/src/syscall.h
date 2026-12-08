@@ -62,6 +62,8 @@ enum {
     SYSCALL_NET_PING,      /* net_ping(ipv4 as big-endian u32, seq, timeout_ms) -> rtt in us, or -1 */
     SYSCALL_NET_RESOLVE,   /* net_resolve(name) -> ipv4 as big-endian u32, -1 not found, -2 no answer */
     SYSCALL_CHANNEL_CREATE,   /* channel_create() -> handle in the process table, or -1 */
+    SYSCALL_SLEEP_MS,         /* sleep_ms(ms) -> 0 after at least ms (timer-based; capped at 60000) */
+    SYSCALL_UPTIME_MS,        /* uptime_ms() -> milliseconds since boot, 10 ms resolution */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */
