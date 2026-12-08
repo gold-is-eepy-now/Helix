@@ -2,8 +2,8 @@
  *
  * Exercises the key API functions from libhelix.h:
  *   - helix_alloc / helix_free (kernel heap)
- *   - helix_handle_create / helix_handle_close / helix_handle_get
- *   - helix_object_lookup / helix_object_count
+ *   - helix_handle_create (refused from an object id), helix_object_lookup (refused)
+ *   - helix_object_count
  *   - helix_write_fd (formatted output)
  *   - helix_thread_create / helix_yield
  *   - helix_exit
@@ -41,81 +41,28 @@ static int test_object_count(void)
     return 0;
 }
 
-/* Test 3: handle create/close. */
-static int test_handle(void)
+/* Tests 3-5: handles and object ids. Creating a handle from an object id is disabled, so a
+ * process gets handles only from channel_create and handle_duplicate. These tests check that
+ * the old route is refused. */
+static int test_handle_refused(void)
 {
-    /* Create a handle to an object. */
-    handle_t h = helix_handle_create(NULL, 0);
-    if (h == (handle_t)-1) {
-        helix_write_fd(2, "FAIL: handle_create returned -1\n");
+    handle_t h = helix_handle_create(NULL, 0xFFu);
+    if (h != (handle_t)-1 && h != 0) {
+        helix_write_fd(2, "FAIL: handle_create from an object id must be refused\n");
         return -1;
     }
-    /* Close the handle. */
-    bool ok = helix_handle_close(h);
-    if (!ok) {
-        helix_write_fd(2, "FAIL: handle_close failed\n");
-        return -1;
-    }
-    helix_write_fd(1, "PASS: handle_create/close\n");
+    helix_write_fd(1, "PASS: handle_create from an object id is refused\n");
     return 0;
 }
 
-/* Test 4: handle duplicate with reduced rights. */
-static int test_handle_duplicate(void)
-{
-    /* Create a handle with all rights. */
-    handle_t h = helix_handle_create(NULL, 0);
-    if (h == (handle_t)-1) {
-        helix_write_fd(2, "FAIL: handle_create returned -1\n");
-        return -1;
-    }
-    /* Duplicate with reduced rights. */
-    handle_t h2 = helix_handle_duplicate(h, 0);
-    if (h2 == (handle_t)-1) {
-        helix_write_fd(2, "FAIL: handle_duplicate returned -1\n");
-        return -1;
-    }
-    /* Close both handles. */
-    helix_handle_close(h);
-    helix_handle_close(h2);
-    helix_write_fd(1, "PASS: handle_duplicate\n");
-    return 0;
-}
-
-/* Test 5: handle get with required rights. */
-static int test_handle_get(void)
-{
-    /* Create a handle. */
-    handle_t h = helix_handle_create(NULL, 0);
-    if (h == (handle_t)-1) {
-        helix_write_fd(2, "FAIL: handle_create returned -1\n");
-        return -1;
-    }
-    /* Get the object reference. */
-    void *obj = helix_handle_get(h, 0);
-    if (obj == NULL) {
-        helix_write_fd(2, "FAIL: handle_get returned NULL\n");
-        return -1;
-    }
-    /* Release the reference. */
-    helix_object_release(obj);
-    /* Close the handle. */
-    helix_handle_close(h);
-    helix_write_fd(1, "PASS: handle_get\n");
-    return 0;
-}
-
-/* Test 6: object lookup. */
+/* Test 6: object lookup by id is refused (ids are not capabilities). */
 static int test_object_lookup(void)
 {
-    /* Look up an object by ID. */
-    void *obj = helix_object_lookup(1);
-    if (obj == NULL) {
-        helix_write_fd(1, "PASS: object_lookup returned NULL (expected)\n");
-        return 0;
+    if (helix_object_lookup(1) != NULL) {
+        helix_write_fd(2, "FAIL: object_lookup by id must be refused\n");
+        return -1;
     }
-    helix_object_release(obj);
-    helix_write_fd(1, "PASS: object_lookup\n");
+    helix_write_fd(1, "PASS: object_lookup by id is refused\n");
     return 0;
 }
 
@@ -179,9 +126,7 @@ int main(int argc, char **argv)
     
     if (test_alloc() < 0) return 1;
     if (test_object_count() < 0) return 1;
-    if (test_handle() < 0) return 1;
-    if (test_handle_duplicate() < 0) return 1;
-    if (test_handle_get() < 0) return 1;
+    if (test_handle_refused() < 0) return 1;
     if (test_object_lookup() < 0) return 1;
     if (test_strings() < 0) return 1;
     if (test_brk() < 0) return 1;

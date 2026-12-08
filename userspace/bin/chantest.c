@@ -2,8 +2,9 @@
  *
  * Covers: create, a timed receive that expires, a send with no receiver that fails at once,
  * a read-only handle that may not send, a bad user pointer, a handle that is not in the
- * table, and a closed handle. The rendezvous itself needs a partner, and no second process
- * runs concurrently yet, so the delivery path is covered only by the kernel-side ipctest. */
+ * table, a closed handle, and probes of object ids (which must not work from user space).
+ * The rendezvous itself needs a partner, and no second process runs concurrently yet, so the
+ * delivery path is covered only by the kernel-side ipctest. */
 #include "libhelix.h"
 
 #define RIGHT_READ 1u   /* OBJECT_RIGHT_READ in the kernel */
@@ -37,7 +38,18 @@ int main(int argc, char **argv)
           "ring 3: recv into a kernel address is refused");
     check(helix_channel_send((handle_t)12345, 1, 0) != 0, "ring 3: a handle not in the table is refused");
 
-    check(helix_handle_close(ch), "ring 3: close the channel handle");
+    /* Object ids are not capabilities. Probe the first ids: none may be looked up or turned into a
+ * handle from user space, whatever rights are asked for. */
+uint64_t objects = helix_object_count();
+int leaked = 0;
+for (uint64_t id = 1; id <= 256; id++) {
+    if (helix_object_lookup(id) != NULL) leaked++;
+    if (helix_handle_create((void *)(uintptr_t)id, 0xFFu) != (handle_t)-1) leaked++;
+}
+check(objects > 0, "ring 3: the kernel has objects to probe");
+check(leaked == 0, "ring 3: no object id can be looked up or turned into a handle");
+
+check(helix_handle_close(ch), "ring 3: close the channel handle");
     check(helix_channel_send(ch, 1, 0) != 0, "ring 3: a closed handle is refused");
 
     helix_write_fd(1, "chantest: %s\n", g_failed ? "FAIL" : "PASS");

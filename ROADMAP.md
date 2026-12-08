@@ -206,9 +206,15 @@ table refused, and a closed handle refused.
 
 Not tested: a successful ring-3 rendezvous (no second process runs concurrently yet),
 a sender and receiver timing out at the same instant, and a ring-3 blocked receive
-waking on a real partner. Known gap, not fixed: `SYS_OBJECT_LOOKUP` finds an object
-by its global id, so a process can reach an object without a handle. That is a
-capability bypass to close before the capability model is complete.
+waking on a real partner.
+
+**Object ids are no longer capabilities.** `SYS_OBJECT_LOOKUP` (15), `SYS_HANDLE_CREATE`
+(11) and `SYS_OBJECT_CREATE` (18) now return an error. Before this, a process could turn
+any global object id into a handle with any rights, and could make the kernel allocate
+objects of any size. `chantest` probes object ids 1 to 256 and checks that none can be
+looked up or turned into a handle. Not tested on the unfixed kernel: that the probe fails
+there. Object creation from user space is simply gone for now, so a native way to create
+objects through handles is still to be designed.
 
 ## M9 — User space 🚧
 

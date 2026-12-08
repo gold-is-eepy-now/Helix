@@ -16,8 +16,8 @@ kernel heap provides.
 | Area | Functions |
 |------|-----------|
 | Memory | `helix_alloc`, `helix_free`, `helix_map`, `helix_unmap`, `helix_brk` |
-| Handles | `helix_handle_create`, `helix_handle_get`, `helix_handle_duplicate`, `helix_handle_close` |
-| Objects | `helix_object_lookup`, `helix_object_retain`, `helix_object_release`, `helix_object_count` |
+| Handles | `helix_handle_get`, `helix_handle_duplicate`, `helix_handle_close`. `helix_handle_create` is refused: a process gets handles only from `helix_channel_create` and `helix_handle_duplicate` |
+| Objects | `helix_object_count`. `helix_object_lookup`, `helix_object_retain` and `helix_object_release` are refused or disabled (ids are not capabilities) |
 | Processes | `helix_exit`, `helix_yield`, `helix_sleep_ms`, `helix_uptime_ms`, `helix_thread_create` |
 | Channels | `helix_channel_create`, `helix_channel_send`, `helix_channel_recv` (handles and timeouts in ms; `HELIX_CHANNEL_WAIT_FOREVER`) |
 | I/O and strings | `helix_write_fd`, `helix_read_line`, `helix_strdup`, `helix_strlen`, `helix_strcmp`, `helix_strcat` |

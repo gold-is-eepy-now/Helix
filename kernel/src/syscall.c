@@ -269,12 +269,12 @@ static uint64_t handle_channel_recv(uint64_t a1, uint64_t a2, uint64_t a3, uint6
     return 0;
 }
 
+/* Disabled. This used to turn a global object id from user space into a handle with any
+ * rights the caller chose, so any process could reach any kernel object. A process gets
+ * handles only from channel_create and handle_duplicate, which can only reduce rights. */
 static uint64_t handle_handle_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
-    (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    handle_t h = handle_create(uhandle_table(),
-                               object_lookup(a1), (uint32_t)a2);
-    if (h == 0) return UINT64_MAX;
-    return h;
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    return UINT64_MAX;
 }
 
 static uint64_t handle_handle_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
@@ -303,12 +303,11 @@ static uint64_t handle_handle_get(uint64_t a1, uint64_t a2, uint64_t a3, uint64_
     return a1;
 }
 
+/* Disabled. A global id is not a capability: a lookup by id reached any object without a
+ * handle, and revealed which ids exist. */
 static uint64_t handle_object_lookup(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    object_t *obj = object_lookup(a1);
-    if (obj == NULL) return UINT64_MAX;
-    object_release(obj);
-    return a1;
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    return UINT64_MAX;
 }
 
 /* Retain and release used to take a raw kernel object pointer from user space, so a
@@ -324,12 +323,11 @@ static uint64_t handle_object_count(uint64_t a1, uint64_t a2, uint64_t a3, uint6
     return object_count();
 }
 
+/* Disabled. The payload size came from user space unchecked, so a process could make the
+ * kernel allocate arbitrary amounts; creating objects needs a handle-based interface. */
 static uint64_t handle_object_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
-    (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
-    object_t *obj = object_create((object_type_t)a1, a2, NULL);
-    if (obj == NULL) return UINT64_MAX;
-    object_release(obj);
-    return object_id(obj);
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    return UINT64_MAX;
 }
 
 static uint64_t handle_object_retain(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {

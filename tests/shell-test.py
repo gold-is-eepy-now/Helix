@@ -422,6 +422,8 @@ def main():
         check("chantest: a kernel address is refused as a recv buffer", "ring 3: recv into a kernel address is refused: ok")
         check("chantest: an unknown handle is refused", "ring 3: a handle not in the table is refused: ok")
         check("chantest: a closed handle is refused", "ring 3: a closed handle is refused: ok")
+        check("chantest: the kernel has objects to probe", "ring 3: the kernel has objects to probe: ok")
+        check("chantest: no object id works as a handle or lookup", "ring 3: no object id can be looked up or turned into a handle: ok")
         check("chantest reaches its passing result", "chantest: PASS")
         # M9 C library: strdup/strndup/strstr, fseek/ftell on a file, and a timer-based sleep
         # measured against the uptime clock (userspace/bin/libctest.c).
