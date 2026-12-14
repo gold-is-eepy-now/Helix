@@ -276,10 +276,15 @@ objects through handles is still to be designed.
 **M9 exit gate:** not yet passed. Done: ring-3 processes, the ELF loader,
 userland file I/O, brk, nested `execve` with argv and envp, `/bin` installed at
 boot, `init` starting `/bin/sh`, the environment, the timer-based sleep, and a C
-runtime subset with its own machine test. Still missing: a complete C library.
-The subset has no `ctype.h`, `time.h`, `qsort`/`bsearch`, `strtoul`, math, or
-`setjmp`, and `fopen` reads and writes files only (no `freopen`, `setvbuf`, or
-buffering). There is also no fork, and only one ring-3 process runs at a time.
+runtime subset with its own machine test. Also added and tested in `/bin/libctest`:
+`ctype.h` (`isdigit`, `isalpha`, `isspace`, `isxdigit` and the rest of the ASCII
+classes, `toupper`/`tolower`), `strtoul`, `qsort` and `bsearch`. `qsort` is a
+heapsort, so it is in place and needs no allocation, but it is NOT stable.
+
+Still missing: a complete C library. There is no `time.h`, no math, and no
+`setjmp`. `strtol`/`strtoul` do not detect overflow (no `ERANGE`) or reject a bad
+base. `fopen` reads and writes files only (no `freopen`, `setvbuf`, or buffering).
+There is also no fork, and only one ring-3 process runs at a time.
 
 ## M10 — Driver framework and isolated drivers 🚧
 
