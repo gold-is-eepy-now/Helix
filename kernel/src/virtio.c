@@ -55,9 +55,14 @@
 #define DESC_NEXT  1u
 #define DESC_WRITE 2u
 
-/* Each BAR we map gets its own window in the kernel's address space, 128 KiB apart. */
-#define MMIO_WINDOW       0xFFFFA00002000000ULL
+/* Each BAR we map gets its own window in the kernel's address space, 128 KiB apart. The
+ * window is handed out per mapping, not per BAR number: two virtio devices both use BAR 4,
+ * and giving both the same window would point the first device's registers at the second.
+ * The base is clear of the other MMIO windows (xhci 0x...3000000, LPSS 0x...2000000). */
+#define MMIO_WINDOW       0xFFFFA00004000000ULL
 #define MMIO_WINDOW_SPAN  0x20000u
+#define MMIO_WINDOWS      64u           /* mappings across all virtio devices */
+static uint32_t g_windows_used;
 #define MMIO_PAGES        32u
 #define PTE_PCD           (1ULL << 4)   /* page-level cache disable: device registers */
 
@@ -97,7 +102,11 @@ static volatile uint8_t *map_bar(virtio_dev_t *dev, uint8_t bar) {
     if (((lo >> 1) & 3u) == 2u) {                       /* 64-bit BAR: the high word follows */
         phys |= (uint64_t)cfg32(&dev->fn, PCI_BAR0 + 4u * (bar + 1u)) << 32;
     }
-    uint64_t virt = MMIO_WINDOW + (uint64_t)bar * MMIO_WINDOW_SPAN;
+    if (g_windows_used >= MMIO_WINDOWS) {
+        klog_note(KLOG_DESKTOP, "[virtio] out of MMIO windows\n");
+        return NULL;
+    }
+    uint64_t virt = MMIO_WINDOW + (uint64_t)g_windows_used++ * MMIO_WINDOW_SPAN;
     for (uint64_t p = 0; p < MMIO_PAGES; p++) {
         if (!vmm_map(virt + p * 4096u, phys + p * 4096u, VMM_PRESENT | VMM_WRITE | VMM_NX | PTE_PCD)) {
             klog_note(KLOG_DESKTOP, "[virtio] could not map BAR %u\n", bar);

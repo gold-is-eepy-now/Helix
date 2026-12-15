@@ -314,12 +314,16 @@ Deferred on purpose, not done:
   `t2info` shell command. SEP key services are not implemented and no T2
   hardware has been tested yet (see docs/09-apple-t2.md).
 - ⛔ User-space driver services: not implemented.
-- ⛔ A real device driver: no virtio code exists. The `runtime/optional_drivers`
-  adapters are outlines, not working drivers.
+- ✅ A real device driver: virtio-blk (`kernel/src/virtio_blk.c`, `docs/23-virtio-blk.md`)
+  on the virtio 1.0 transport. It registers `vblk1` as a block device; the `fat` command
+  reads a FAT32 volume on it, and `vblk selftest` writes, reads back and restores sectors.
+  Polled, one device, kernel-resident (not isolated). Tested under QEMU/TCG only. The
+  `runtime/optional_drivers` adapters are still outlines, not working drivers.
 - ⛔ Device capabilities such as `Driver.Control`: not defined as capability kinds.
 
-**M10 exit gate:** not passed. The framework and the ramdisk are boot-tested.
-Isolation and a real device driver are still to do.
+**M10 exit gate:** not passed. The framework, the ramdisk and a real device driver
+(virtio-blk) are boot-tested. Isolation is still to do: user-space driver services need
+concurrent ring-3 processes, which do not exist yet, and device capabilities are undefined.
 
 ## M11 — Storage and filesystems 🚧
 

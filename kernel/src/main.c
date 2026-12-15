@@ -57,6 +57,7 @@
 #include "ui.h"
 #include "accounts.h"
 #include "virtio_gpu.h"
+#include "virtio_blk.h"
 #include "ext4.h"
 #include "t2.h"
 
@@ -440,6 +441,12 @@ void kmain(void) {
      * vmm_init has set the page-table pointer. Registers sataN disks; read-only. */
     if (ahci_init()) kprintf("[ahci] %d SATA disk(s) registered\n", ahci_disk_count());
     else kprintf("[ahci] no AHCI controller found\n");
+
+    /* virtio-blk (QEMU's paravirtual disk) registers vblk1 if the machine has one. */
+    if (virtio_blk_init()) {
+        block_device_t *vb = virtio_blk_device();
+        kprintf("[virtio-blk] %s: %llu sectors\n", vb->name, (unsigned long long)vb->block_count);
+    }
 
     gdt_init();
 

@@ -138,6 +138,23 @@ class Serial:
             self.raw += data
         return needle in self.text()
 
+    def read_count(self, needle, count, timeout=40):
+        """Wait until `needle` has appeared at least `count` times in the transcript. For a
+        command whose output repeats a line that an earlier command already printed."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.text().count(needle) >= count:
+                return True
+            self.sock.settimeout(0.3)
+            try:
+                data = self.sock.recv(65536)
+            except socket.timeout:
+                continue
+            if not data:
+                break
+            self.raw += data
+        return self.text().count(needle) >= count
+
     def read_regex(self, pattern, timeout=40):
         """Wait until `pattern` matches the transcript. Returns the match."""
         rx = re.compile(pattern, re.MULTILINE)
@@ -182,7 +199,7 @@ def pmm_allocated(ser):
     return int(found[-1]) if len(found) > before else None
 
 
-def make_fat_image(path):
+def make_fat_image(path, label="HELIXFAT", seed=0):
     """Build a small FAT32 volume for the `fat` command checks. Returns the big file's bytes,
     or None (with a printed note) when dosfstools or mtools is missing."""
     import shutil
@@ -192,7 +209,7 @@ def make_fat_image(path):
         if shutil.which(tool, path=env["PATH"]) is None:
             print(f"[shell-test] SKIP fat checks: {tool} not found (install dosfstools and mtools)")
             return None
-    big = bytes((i * 7 + (i // 512) * 13 + 5) % 251 for i in range(100000))
+    big = bytes((i * 7 + (i // 512) * 13 + 5 + seed) % 251 for i in range(100000))
     tmp = os.path.dirname(path)
     files = {"hello.txt": b"Hello from FAT32!\n", "long.txt": b"long name works\n",
              "nested.txt": b"nested file\n", "big.bin": big}
@@ -203,7 +220,7 @@ def make_fat_image(path):
         subprocess.run(args, check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with open(path, "wb") as f:
         f.truncate(34 * 1024 * 1024)
-    run("mkfs.fat", "-F", "32", "-s", "1", "-n", "HELIXFAT", path)
+    run("mkfs.fat", "-F", "32", "-s", "1", "-n", label, path)
     src = lambda n: os.path.join(tmp, "fat-src-" + n)
     run("mcopy", "-i", path, src("hello.txt"), "::/HELLO.TXT")
     run("mcopy", "-i", path, src("long.txt"), "::/a-rather-long-file-name.txt")
@@ -222,6 +239,11 @@ def main():
     shutil.copyfile(OVMF_VARS_SRC, VARS)
     fat_img = os.path.join(os.path.dirname(VARS), "helix-fat-test.img")
     fat_big = make_fat_image(fat_img)
+    # A second volume, different in label and contents, goes on the virtio-blk disk so its
+    # checks cannot be satisfied by the output of the sata1 checks (the transcript is searched,
+    # not consumed).
+    vblk_img = os.path.join(os.path.dirname(VARS), "helix-vblk-test.img")
+    vblk_big = make_fat_image(vblk_img, label="VIRTIOFAT", seed=3)
 
     cmd = [
         "qemu-system-x86_64",
@@ -230,6 +252,8 @@ def main():
         "-drive", f"if=pflash,format=raw,unit=1,file={VARS}",
         "-drive", f"file={IMAGE},format=raw,if=ide,index=0,media=disk",
         *(["-drive", f"file={fat_img},format=raw,if=ide,index=1,media=disk"] if fat_big is not None else []),
+        *(["-drive", f"file={vblk_img},format=raw,if=none,id=vd0",
+           "-device", "virtio-blk-pci,drive=vd0,disable-legacy=on"] if vblk_big is not None else []),
         "-chardev", f"socket,id=ser0,path={SERIAL_SOCK},server=on,wait=off",
         "-serial", "chardev:ser0",
         "-monitor", f"unix:{MONITOR_SOCK},server=on,wait=off",
@@ -683,6 +707,34 @@ def main():
             check("fat sum of the 100000-byte file matches the host", f"fat: /big.bin 100000 bytes, sum {fat_sum}", timeout=120)
             ser.send("fat sata1 cat /NOSUCH.TXT\n")
             check("fat cat reports a missing file", "fat: /NOSUCH.TXT is not a file, or was not found", timeout=60)
+        # virtio-blk: a paravirtual disk holding its own FAT32 volume (label VIRTIOFAT).
+        if vblk_big is not None:
+            vblk_sum = sum(vblk_big) & 0xFFFFFFFF
+            check("boot registers the virtio-blk disk", "[virtio-blk] vblk1: 69632 sectors", timeout=60)
+            ser.send("vblk\n")
+            check("vblk reports the disk size", "vblk: vblk1: 69632 sectors of 512 bytes (34 MiB)", timeout=60)
+            ser.send("fat vblk1 info\n")
+            check("fat reads the virtio disk's volume label", "label VIRTIOFAT", timeout=60)
+            ser.send("fat vblk1 sum /big.bin\n")
+            check("fat sum over virtio-blk matches the host", f"fat: /big.bin 100000 bytes, sum {vblk_sum}", timeout=120)
+            ser.send("vblk selftest\n")
+            check("vblk reads across a chunk boundary", "vblk: read 8 sectors across a chunk boundary: ok", timeout=60)
+            check("vblk writes in both ways", "vblk: write 8 sectors (a 5-sector call and 3 single sectors): ok", timeout=60)
+            check("vblk reads back what it wrote", "vblk: read back what was written: ok", timeout=60)
+            check("vblk restores the original sectors", "vblk: the restored sectors match the backup: ok", timeout=60)
+            check("vblk refuses a read at the end", "vblk: a read at the end of the device is refused: ok", timeout=60)
+            check("vblk refuses a read past the end", "vblk: a read that runs past the end is refused: ok", timeout=60)
+            check("vblk selftest passes", "vblk: selftest PASS", timeout=60)
+            # These two lines repeat output that appeared earlier, so wait for a new copy.
+            sum_line = f"fat: /big.bin 100000 bytes, sum {vblk_sum}"
+            seen = ser.text().count(sum_line)
+            ser.send("fat vblk1 sum /big.bin\n")
+            check_true("the volume still reads after the self-test restored its sectors",
+                       ser.read_count(sum_line, seen + 1, 120))
+            seen = ser.text().count("gpu: scanout 0: ")
+            ser.send("gpu\n")
+            check_true("virtio-gpu still works with virtio-blk present",
+                       ser.read_count("gpu: scanout 0: ", seen + 1, 60))
         ser.send("fetch http://10.0.2.2:9/\n")
         check("fetch reports a failed connect", "fetch: connect failed", timeout=60)
         ser.send("fetch http://nonexistent.invalid/\n")

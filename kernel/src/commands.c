@@ -43,6 +43,7 @@
 #include "net_dns.h"
 #include "net_http.h"
 #include "virtio_gpu.h"
+#include "virtio_blk.h"
 #include "acpi.h"
 #include "pci.h"
 #include "intel_lpss_gspi.h"
@@ -1251,6 +1252,24 @@ static void cmd_disk(int argc, char **argv) {
         kprintf("%s: USB %s %s\n", d->dev->name, d->vendor, d->product);
         disk_report(d->dev, "", "", d->block_count, d->block_size);
     }
+}
+
+/* vblk | vblk selftest
+ * The virtio block device: `vblk` shows its size, `vblk selftest` writes patterns to the last
+ * 8 sectors, reads them back and restores them. See docs/23-virtio-blk.md. */
+static void cmd_vblk(int argc, char **argv) {
+    block_device_t *dev = virtio_blk_device();
+    if (dev == NULL) {
+        kprintf("vblk: no virtio-blk device (in QEMU: -device virtio-blk-pci,drive=...)\n");
+        return;
+    }
+    if (argc > 1 && strcmp(argv[1], "selftest") == 0) {
+        kprintf("vblk: selftest %s\n", virtio_blk_selftest() ? "PASS" : "FAIL");
+        return;
+    }
+    kprintf("vblk: %s: %llu sectors of %llu bytes (%llu MiB)\n", dev->name,
+            (unsigned long long)dev->block_count, (unsigned long long)dev->block_size,
+            (unsigned long long)(dev->block_count * dev->block_size >> 20));
 }
 
 static void cmd_xhci(int argc, char **argv) {
@@ -2867,6 +2886,7 @@ const command_t helix_commands[] = {
     {"spi", "Intel LPSS GSPI controller state (MacBook Air SPI)", cmd_spi},
     {"xhci", "xHCI (USB 3) controller discovery, read-only", cmd_xhci},
     {"disk", "list SATA disks on the AHCI controller and read sector 0", cmd_disk},
+    {"vblk", "the virtio block device: size, or `vblk selftest`", cmd_vblk},
     {"fat", "read a FAT32 volume on a block device: info, ls, cat, sum", cmd_fat},
     {"tcplisten", "accept one TCP connection on a port, answer one line, close", cmd_tcplisten},
     {"tcpsink", "accept one TCP connection and count the bytes it sends", cmd_tcpsink},

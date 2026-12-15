@@ -183,6 +183,11 @@ Also, in the same change:
 - **Implemented (graphics, step 1, QEMU-tested only):** a virtio 1.0 PCI transport
   (`kernel/src/virtio.c`) and the virtio-gpu display list (`virtio_gpu.c`, shell `gpu`).
   The desktop still draws to the UEFI GOP framebuffer. See docs/12-graphics.md.
+- **Implemented (M10 virtio-blk driver, QEMU/TCG-tested only):** `kernel/src/virtio_blk.c`
+  registers the block device `vblk1` on the virtio transport (shell `vblk`, `vblk selftest`,
+  `fat vblk1 ...`). Polled, one device, no flush, kernel-resident. The transport now gives each
+  mapping its own MMIO window (two virtio devices used to share BAR 4's window). See
+  docs/23-virtio-blk.md.
 - **Implemented (accounts and sign-in, QEMU-tested only):** user accounts in
   `/etc/users` (PBKDF2-HMAC-SHA256 hashes, RDRAND salts; `users`, `mkusr`, `su`,
   `passwd`, `whoami`) and a graphical sign-in screen that `desktop` shows first.
