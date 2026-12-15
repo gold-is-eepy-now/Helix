@@ -155,7 +155,7 @@ Also, in the same change:
   shell suites.
 - **Implemented (M8 timeouts, QEMU-tested only):** `channel_send_timeout`/`channel_recv_timeout` and
   `thread_block_until`: a timer tick wakes timed waiters, and only READY threads are scheduled. Checked by the `ipctest` shell command in `tests/shell-test.py`.
-- **Implemented (M8 ring-3 channel ABI, QEMU/TCG-tested only):** `SYS_CHANNEL_CREATE`, `SYS_CHANNEL_SEND` and `SYS_CHANNEL_RECV` take object handles from a per-process handle table (`uhandle.c`), check rights, check the receive buffer with `usermem_valid()`, and take a timeout in ms. Tested by `/bin/chantest` in the userland shell: create, timed receive expiry, rights refusal, kernel-address refusal, unknown and closed handles. Not tested: a successful ring-3 rendezvous (no concurrent partner process), a same-instant timeout race. Object ids are not capabilities: `SYS_OBJECT_LOOKUP`, `SYS_HANDLE_CREATE` and `SYS_OBJECT_CREATE` are refused from ring 3, and `chantest` probes that.
+- **Implemented (M8 ring-3 channel ABI, QEMU/TCG-tested only):** `SYS_CHANNEL_CREATE`, `SYS_CHANNEL_SEND` and `SYS_CHANNEL_RECV` take object handles from a per-process handle table (`uhandle.c`), check rights, check the receive buffer with `usermem_valid()`, and take a timeout in ms. Tested by `/bin/chantest` in the userland shell: create, timed receive expiry, rights refusal, kernel-address refusal, unknown and closed handles. The cross-process rendezvous is tested by `/bin/conctest`. Not tested: a same-instant timeout race. Object ids are not capabilities: `SYS_OBJECT_LOOKUP`, `SYS_HANDLE_CREATE` and `SYS_OBJECT_CREATE` are refused from ring 3, and `chantest` probes that.
 - **Implemented (M9 timer sleep and C library checks, QEMU/TCG-tested only):** `SYS_SLEEP_MS` (39) parks the caller on the scheduler deadline; `SYS_UPTIME_MS` (40) returns ms since boot. `SYS_TIME` (41) reads the wall clock. `/bin/libctest` checks the libc subset (strings, ctype, `strtol`/`strtoul` limits, `qsort`/`bsearch`, `time`/`gmtime`/`mktime`, `setjmp`/`longjmp`, `fseek`/`ftell`) and the sleep against the uptime clock.
 - **Implemented (M9):** `int $0x80` syscalls, ring-3 entry and exit,
   a console input syscall, an ELF64 loader for static `ET_EXEC` images, process
@@ -266,10 +266,9 @@ Also, in the same change:
   Apple Secure Boot verification and real-hardware testing are not done. See
   docs/09-apple-t2.md.
 - **Not implemented:** floating point and `<math.h>` (user code is built without
-  SSE/x87 and the kernel does not save FPU state), concurrent ring-3 processes (moved to
-  M10), `fork` (by design), time zones and stdio buffering (the libc subset in
+  SSE/x87 and the kernel does not save FPU state), preemptive scheduling of ring-3 processes (they are concurrent but cooperative, see docs/28-processes.md), `fork` (by design), time zones and stdio buffering (the libc subset in
   `userspace/libc` passes `/bin/libctest`; the M9 exit gate passed for the
-  single-process model, see ROADMAP.md), the `installer` / live install
+  single-process model; M10 then added cooperative concurrent processes, see ROADMAP.md), the `installer` / live install
   environment (needs a disk driver and partitioning), isolated driver services,
   the TODO items still open on the MelDev branch list (see the TODO file the
   project owner keeps): full CLI app port to userspace, desktop-test through

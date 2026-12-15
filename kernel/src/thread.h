@@ -44,6 +44,20 @@ typedef struct thread thread_t;
  * failure; the caller checks the object manager afterwards. */
 thread_t *thread_create(void (*entry)(void));
 
+/* Same, with a kernel stack of `stack_bytes` (rounded up to whole pages). Stacks come from a
+ * bump region and are never reused yet, so a finished thread's stack is lost. */
+thread_t *thread_create_sized(void (*entry)(void), uint32_t stack_bytes);
+
+/* One opaque pointer per thread. A ring-3 process thread keeps its process here. */
+void *thread_user_data(const thread_t *thread);
+void thread_set_user_data(thread_t *thread, void *data);
+
+/* Called with interrupts off just before the CPU switches from `prev` to `next`, on every
+ * switch path (yield, block, preemption). The process code uses it to swap address spaces
+ * and per-process state. At most one hook. */
+typedef void (*thread_switch_hook_t)(thread_t *prev, thread_t *next);
+void thread_set_switch_hook(thread_switch_hook_t hook);
+
 /* Implemented in thread_switch.S. Save the full context of the calling
  * thread into `out_ctx` and return normally; the caller resumes right after
  * the call. */

@@ -44,6 +44,10 @@ extern const uint8_t user_blob_chantest_start[];
 extern const uint8_t user_blob_chantest_end[];
 extern const uint8_t user_blob_libctest_start[];
 extern const uint8_t user_blob_libctest_end[];
+extern const uint8_t user_blob_conctest_start[];
+extern const uint8_t user_blob_conctest_end[];
+extern const uint8_t user_blob_conchild_start[];
+extern const uint8_t user_blob_conchild_end[];
 
 static const userprog_t g_progs[] = {
     { "sh",   "/bin/sh",   user_blob_sh_start,   user_blob_sh_end },
@@ -66,6 +70,8 @@ static const userprog_t g_progs[] = {
     { "nslookup", "/bin/nslookup", user_blob_nslookup_start, user_blob_nslookup_end },
     { "chantest", "/bin/chantest", user_blob_chantest_start, user_blob_chantest_end },
     { "libctest", "/bin/libctest", user_blob_libctest_start, user_blob_libctest_end },
+    { "conctest", "/bin/conctest", user_blob_conctest_start, user_blob_conctest_end },
+    { "conchild", "/bin/conchild", user_blob_conchild_start, user_blob_conchild_end },
 };
 
 #define PROG_COUNT (sizeof(g_progs) / sizeof(g_progs[0]))

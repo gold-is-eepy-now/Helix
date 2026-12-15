@@ -81,3 +81,11 @@ which translates Linux syscalls to the native Helix ones. New native
 programs should link `libhelix.a` instead.
 
 See [../ROADMAP.md](../ROADMAP.md) for the full plan.
+
+## Concurrent processes (M10)
+
+`helix_spawn_async(path, argv, envp, inherit, rights)` starts a process that runs alongside the
+caller and returns its pid; `helix_wait(pid)` blocks and returns its exit status. `inherit` is a
+handle the caller holds with DUPLICATE; the child receives it with `rights` (a subset) at
+`HELIX_INHERITED_HANDLE`. Scheduling is cooperative. See `docs/28-processes.md` and
+`bin/conctest.c`. (`helix_spawn` is the older run-and-wait call.)

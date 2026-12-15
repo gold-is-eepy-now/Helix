@@ -471,6 +471,18 @@ def main():
         check("libctest: longjmp returns a value", "longjmp returns the given value from a nested call to setjmp: ok")
         check("libctest: longjmp 0 becomes 1", "longjmp with 0 makes setjmp return 1: ok")
         check("libctest reaches its passing result", "libctest: PASS")
+        # M10: ring-3 processes running concurrently (userspace/bin/conctest.c and conchild.c).
+        ser.send("conctest\n")
+        check("conctest: two children spawn with distinct pids", "spawn two children with distinct pids: ok", timeout=60)
+        check("conctest: receive across processes", "receive from child B across processes: ok", timeout=60)
+        check("conctest: send across processes", "send to child B across processes: ok", timeout=60)
+        check("conchild A ran and got the parent's value", "conchild A: got 0x5678 from the parent", timeout=60)
+        check("conchild B ran and got the parent's value", "conchild B: got 0x5678 from the parent", timeout=60)
+        check("conctest: a child exits with the right status", "child B exits 0, so it got the value the parent sent: ok", timeout=60)
+        check("conctest: a reaped pid cannot be waited on again", "a process that was waited for cannot be waited for again: ok", timeout=60)
+        check("conctest: a handle without DUPLICATE is not passed on", "a handle without DUPLICATE cannot be passed to a child: ok", timeout=60)
+        check("conctest: a child cannot get more rights", "a child cannot be given more rights than the parent holds: ok", timeout=60)
+        check("conctest reaches its passing result", "conctest: PASS", timeout=60)
         ser.send("nosuchprog\n")
         check("shell reports a program it cannot find", "unknown command: nosuchprog")
         # M9 environment: envp is built on the stack next to argv. The kernel gives

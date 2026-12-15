@@ -204,9 +204,8 @@ receive that expires, a send with no receiver failing at once, a read-only handl
 refused for send, a kernel address refused as a receive buffer, a handle not in the
 table refused, and a closed handle refused.
 
-Not tested: a successful ring-3 rendezvous (no second process runs concurrently yet),
-a sender and receiver timing out at the same instant, and a ring-3 blocked receive
-waking on a real partner.
+Not tested: a sender and receiver timing out at the same instant. (The successful ring-3
+rendezvous between two processes is now tested by `/bin/conctest`, added in M10.)
 
 **Object ids are no longer capabilities.** `SYS_OBJECT_LOOKUP` (15), `SYS_HANDLE_CREATE`
 (11) and `SYS_OBJECT_CREATE` (18) now return an error. Before this, a process could turn
@@ -299,8 +298,7 @@ checked, so it is restated here as criteria. All hold:
 Deferred on purpose, not done:
 - **Floating point and `<math.h>`.** User code is built with `-mno-sse -mno-80387`, and
   the kernel does not save FPU/SSE state on a context switch. Needs that first.
-- **Concurrent ring-3 processes.** Only one runs at a time (`execve` waits for its
-  child). User-space driver services need this, so it moves to M10.
+- **Concurrent ring-3 processes.** Moved to M10 and done there (see M10, docs/28-processes.md).
 - **`fork`.** A design choice: Helix starts programs with spawn, not fork.
 - Time zones (`localtime`, `strftime`), `clock_gettime`, and stdio buffering
   (`setvbuf`, `freopen`).
@@ -313,7 +311,16 @@ Deferred on purpose, not done:
   protocol handshake, a device object with a control capability, and the
   `t2info` shell command. SEP key services are not implemented and no T2
   hardware has been tested yet (see docs/09-apple-t2.md).
-- ⛔ User-space driver services: not implemented.
+- ✅ Concurrent ring-3 processes (prerequisite for driver services): `SYS_SPAWN` (42) starts a
+  process on its own kernel thread and `SYS_WAIT` (43) reaps it; a handle can be passed to the
+  child with a rights subset, and `handle_transfer` requires the DUPLICATE right.
+  `/bin/conctest` runs two children that exchange values with the parent over channels.
+  Cooperative only (ring 3 runs with interrupts masked, so processes switch at blocking
+  syscalls, yield or exit); no preemption, no floating point, thread stacks and zombies are
+  not reclaimed, at most 16 unwaited processes. QEMU/TCG only. See docs/28-processes.md.
+- ⛔ User-space driver services: not implemented. The process and handle-passing pieces now
+  exist; no driver has been moved to ring 3 and there is no way yet for ring 3 to reach device
+  registers or interrupts.
 - ✅ A real device driver: virtio-blk (`kernel/src/virtio_blk.c`, `docs/23-virtio-blk.md`)
   on the virtio 1.0 transport. It registers `vblk1` as a block device; the `fat` command
   reads a FAT32 volume on it, and `vblk selftest` writes, reads back and restores sectors.
@@ -322,8 +329,8 @@ Deferred on purpose, not done:
 - ⛔ Device capabilities such as `Driver.Control`: not defined as capability kinds.
 
 **M10 exit gate:** not passed. The framework, the ramdisk and a real device driver
-(virtio-blk) are boot-tested. Isolation is still to do: user-space driver services need
-concurrent ring-3 processes, which do not exist yet, and device capabilities are undefined.
+(virtio-blk) are boot-tested and ring-3 processes now run concurrently. Isolation is still to
+do: no driver runs in user space, and device capabilities (MMIO, DMA, interrupts) are undefined.
 
 ## M11 — Storage and filesystems 🚧
 

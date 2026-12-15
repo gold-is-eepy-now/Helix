@@ -38,6 +38,27 @@ int64_t usermode_spawn(const char *path, int argc, const char *const *argv);
 int64_t usermode_spawn_env(const char *path, int argc, const char *const *argv,
                            int envc, const char *const *envp);
 
+/* Start the program at `path` as a new process that runs concurrently with the caller, and
+ * return its pid (or -1 if it could not be started, -2 if the file is not an executable).
+ * Call it from a system call: the new process runs when the caller blocks, yields or exits
+ * (processes are scheduled cooperatively). argv and envp are as for usermode_spawn_env.
+ *
+ * `inherit`, when not 0, is a handle in the caller's table that the child receives, with the
+ * rights `rights`: the caller must hold OBJECT_RIGHT_DUPLICATE on it and `rights` must be a
+ * subset of its own. The child finds it as USERMODE_INHERITED_HANDLE. Fails if it cannot be
+ * passed on. At most 16 processes may be started and not yet waited for. */
+int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv,
+                             int envc, const char *const *envp,
+                             uint32_t inherit, uint32_t rights);
+
+/* The handle value of the one handle passed to a new process: slot 0, generation 1. */
+#define USERMODE_INHERITED_HANDLE 0x10001u
+
+/* Block until the async process `pid` has exited and return its exit status, then forget the
+ * process. Returns -1 for an unknown pid, one already waited for, or one another thread is
+ * already waiting on. */
+int64_t usermode_wait(uint32_t pid);
+
 /* Reset the environment that boot-time programs (init, the kernel shell's
  * `exec`) start with: PATH and HOME. */
 void usermode_env_reset(void);

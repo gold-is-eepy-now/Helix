@@ -1,0 +1,26 @@
+# 28 - Concurrent ring-3 processes (M10)
+
+Status: implemented, tested under QEMU/TCG only (`/bin/conctest` in `make test`).
+
+## Model
+Each process is a `proc_t` (address space, page list, brk, handle table, file table, env,
+kernel stack). `usermode_spawn_async` builds one and runs it on a new kernel thread
+(`proc_thread_main`). The globals the syscall code reads (`g_active`, `g_brk`, the handle and
+file tables) always describe the running process; a thread switch hook (`proc_switch`) saves
+them into the outgoing process and loads the incoming one's, switches the address space and
+sets the TSS kernel stack. `execve` (synchronous) still runs the child on the caller's thread.
+
+## Syscalls
+- `SYS_SPAWN` (42): `path, argv, envp, inherit_handle, rights` -> pid or -1.
+- `SYS_WAIT` (43): `pid` -> exit status; blocks, reaps; an unknown or already-waited pid fails.
+
+## Capabilities
+The inherited handle needs the DUPLICATE right and `rights` must be a non-empty subset of the
+rights held (`handle_transfer`). The child finds it at `HELIX_INHERITED_HANDLE` (0x10001).
+Negative control: removing both checks makes the conctest DUPLICATE and rights checks fail.
+
+## Limits (honest list)
+- Cooperative: ring 3 runs with interrupts masked, so a process that never blocks starves the rest.
+- Async thread stacks (32 KiB) and `thread_t` are never reclaimed; unwaited zombies leak;
+  at most 16 unwaited processes.
+- No floating point in ring 3; no shared memory; no process kill.

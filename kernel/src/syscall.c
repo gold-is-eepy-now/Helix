@@ -58,6 +58,8 @@ static uint64_t handle_channel_create(uint64_t a1, uint64_t a2, uint64_t a3, uin
 static uint64_t handle_sleep_ms(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_uptime_ms(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_time(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_spawn(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_duplicate(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
@@ -98,6 +100,8 @@ void syscall_init(void) {
     syscall_table[SYSCALL_SLEEP_MS]     = handle_sleep_ms;
     syscall_table[SYSCALL_UPTIME_MS]    = handle_uptime_ms;
     syscall_table[SYSCALL_TIME]         = handle_time;
+    syscall_table[SYSCALL_SPAWN]        = handle_spawn;
+    syscall_table[SYSCALL_WAIT]         = handle_wait;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -465,8 +469,9 @@ static uint64_t handle_brk(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
 /* SYS_EXECVE(path, argv, envp): run a program from the root and wait for it.
  * argv and envp are NULL-terminated arrays of user pointers. A NULL envp means
  * the child inherits the caller's environment. */
-static uint64_t handle_execve(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
-    (void)a4; (void)a5; (void)a6; (void)a7;
+/* Shared by execve (run the child on this thread and wait) and spawn (start it as a concurrent
+ * process). For spawn, a4 is a handle to pass to the child and a5 its rights. */
+static uint64_t exec_common(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, bool async) {
     char path[256];
     if (!usermem_copy_str(path, sizeof(path), a1)) return UINT64_MAX;
 
@@ -512,13 +517,37 @@ static uint64_t handle_execve(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4
         }
     }
 
-    int64_t status = usermode_spawn_env(path, argc, argv_k, envc, envp_k);
+    int64_t status = async
+        ? usermode_spawn_async(path, argc, argv_k, envc, envp_k, (uint32_t)a4, (uint32_t)a5)
+        : usermode_spawn_env(path, argc, argv_k, envc, envp_k);
     kfree(store);
     return (uint64_t)status;
 
 fail:
     kfree(store);
     return UINT64_MAX;
+}
+
+static uint64_t handle_execve(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a4; (void)a5; (void)a6; (void)a7;
+    return exec_common(a1, a2, a3, 0, 0, false);
+}
+
+/* SYS_SPAWN(path, argv, envp, inherit, rights): like execve, but the child runs concurrently and
+ * the call returns its pid. `inherit` is a handle in the caller's table (0 for none) that the
+ * child receives with `rights`; the caller needs the DUPLICATE right on it, and `rights` must be a
+ * subset of its own. The child finds it as handle 0x10001. */
+static uint64_t handle_spawn(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a6; (void)a7;
+    if (a4 > UINT32_MAX || a5 > UINT32_MAX) return UINT64_MAX;
+    return exec_common(a1, a2, a3, a4, a5, true);
+}
+
+/* SYS_WAIT(pid): block until the spawned process exits, and return its exit status. */
+static uint64_t handle_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (a1 > UINT32_MAX) return UINT64_MAX;
+    return (uint64_t)usermode_wait((uint32_t)a1);
 }
 
 void syscall_dispatch(registers_t *regs) {

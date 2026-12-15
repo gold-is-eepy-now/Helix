@@ -65,6 +65,8 @@ enum {
     SYSCALL_SLEEP_MS,         /* sleep_ms(ms) -> 0 after at least ms (timer-based; capped at 60000) */
     SYSCALL_UPTIME_MS,        /* uptime_ms() -> milliseconds since boot, 10 ms resolution */
     SYSCALL_TIME,             /* time() -> seconds since 1970-01-01 UTC from the CMOS clock, 0 if none */
+    SYSCALL_SPAWN,            /* spawn(path, argv, envp, inherit, rights) -> pid; the child runs concurrently */
+    SYSCALL_WAIT,             /* wait(pid) -> the child's exit status; blocks until it exits */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */

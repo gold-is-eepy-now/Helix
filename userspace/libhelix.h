@@ -92,6 +92,8 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_SLEEP_MS           39   /* sleep_ms(ms): timer-based, at least ms */
 #define SYS_UPTIME_MS          40   /* uptime_ms() -> ms since boot */
 #define SYS_TIME               41   /* time() -> Unix seconds, 0 if no wall clock */
+#define SYS_SPAWN              42   /* spawn(path, argv, envp, inherit, rights) -> pid */
+#define SYS_WAIT               43   /* wait(pid) -> exit status */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
 struct helix_stat {
@@ -193,6 +195,28 @@ void helix_sleep_ms(uint32_t ms);
 uint64_t helix_uptime_ms(void);
 /* Seconds since 1970-01-01 UTC, or 0 if the kernel has no wall clock. */
 uint64_t helix_time(void);
+
+/* Handle rights (the kernel's OBJECT_RIGHT_*). */
+#define HELIX_RIGHT_READ      (1u << 0)
+#define HELIX_RIGHT_WRITE     (1u << 1)
+#define HELIX_RIGHT_DUPLICATE (1u << 2)
+#define HELIX_RIGHT_INSPECT   (1u << 3)
+#define HELIX_RIGHT_CONTROL   (1u << 4)
+
+/* The handle a process started by helix_spawn finds its inherited handle at. */
+#define HELIX_INHERITED_HANDLE 0x10001u
+
+/* Start `path` as a process that runs concurrently and return its pid, or -1. argv and envp
+ * are NULL-terminated (envp NULL keeps the caller's environment). `inherit` is a handle to pass
+ * to the child (0 for none), which needs HELIX_RIGHT_DUPLICATE; the child gets `rights`, a subset
+ * of the rights this process holds, as HELIX_INHERITED_HANDLE. Processes take turns only when
+ * one blocks, yields or exits. */
+int64_t helix_spawn_async(const char *path, const char *const *argv, const char *const *envp,
+                    handle_t inherit, uint32_t rights);
+
+/* Block until the spawned process `pid` exits; returns its exit status, or -1 for an unknown
+ * pid or one already waited for. */
+int64_t helix_wait(int64_t pid);
 void *helix_thread_create(void (*entry)(void));
 
 /* Channel IPC. */

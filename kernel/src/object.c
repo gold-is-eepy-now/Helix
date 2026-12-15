@@ -175,6 +175,13 @@ handle_t handle_duplicate(handle_table_t *table, handle_t source,
     return handle_create(table, entry->object, reduced_rights);
 }
 
+handle_t handle_transfer(handle_table_t *from, handle_t src, handle_table_t *to, uint32_t rights) {
+    handle_entry_t *entry = resolve_entry(from, src);
+    if (entry == NULL || to == NULL || !(entry->rights & OBJECT_RIGHT_DUPLICATE) ||
+        rights == 0 || (rights & ~entry->rights) != 0) return 0;
+    return handle_create(to, entry->object, rights);
+}
+
 bool handle_close(handle_table_t *table, handle_t handle) {
     handle_entry_t *entry = resolve_entry(table, handle);
     if (entry == NULL) return false;

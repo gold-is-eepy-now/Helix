@@ -326,6 +326,18 @@ uint64_t helix_time(void)
     return helix_syscall(SYS_TIME, 0, 0, 0, 0, 0, 0, 0);
 }
 
+int64_t helix_spawn_async(const char *path, const char *const *argv, const char *const *envp,
+                    handle_t inherit, uint32_t rights)
+{
+    return (int64_t)helix_syscall(SYS_SPAWN, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)argv,
+                                  (uint64_t)(uintptr_t)envp, (uint64_t)inherit, (uint64_t)rights, 0, 0);
+}
+
+int64_t helix_wait(int64_t pid)
+{
+    return (int64_t)helix_syscall(SYS_WAIT, (uint64_t)pid, 0, 0, 0, 0, 0, 0);
+}
+
 void *helix_thread_create(void (*entry)(void))
 {
     uint64_t result = helix_syscall(SYS_THREAD_CREATE,

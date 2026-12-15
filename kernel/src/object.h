@@ -77,6 +77,11 @@ object_t *handle_get(handle_table_t *table, handle_t handle,
 handle_t handle_duplicate(handle_table_t *table, handle_t source,
                           uint32_t reduced_rights);
 bool handle_close(handle_table_t *table, handle_t handle);
+
+/* Give the object behind `src` in table `from` a new handle in table `to`, with `rights`.
+ * Fails (returns 0) unless the source handle holds OBJECT_RIGHT_DUPLICATE and `rights` is a
+ * non-empty subset of its rights: a process can pass on a handle, never widen it. */
+handle_t handle_transfer(handle_table_t *from, handle_t src, handle_table_t *to, uint32_t rights);
 bool handle_inspect(handle_table_t *table, handle_t handle, handle_info_t *info);
 uint64_t handle_count(const handle_table_t *table);
 handle_table_t *object_kernel_handles(void);

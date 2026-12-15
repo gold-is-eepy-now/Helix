@@ -17,6 +17,8 @@
 #include "pmm.h"
 #include "ufile.h"
 #include "uhandle.h"
+#include "object.h"
+#include "thread.h"
 #include "userprogs.h"
 #include "vmm.h"
 
@@ -342,49 +344,129 @@ static bool build_argv(int argc, const char *const *argv, const env_block_t *env
     return true;
 }
 
-static int64_t launch(const uint8_t *img, size_t len, int argc, const char *const *argv,
-                      int envc, const char *const *envp) {
+/* -- Processes -----------------------------------------------------------
+ *
+ * A process is a proc_t: an address space, its pages, a program break, an environment, a file
+ * table, a handle table, and the kernel state to unwind to when it exits. The globals above
+ * (g_proc_pages, g_brk, g_env, the descriptor and handle tables, ...) always hold the state of
+ * the process that is running right now. When the scheduler switches threads, proc_switch
+ * copies those globals out to the outgoing process and in from the incoming one, loads its
+ * address space and points the TSS at its kernel stack. So a process can block in a system
+ * call (a channel wait, a sleep, a wait for a child) and other processes run meanwhile.
+ *
+ * Scheduling between processes is cooperative: ring 3 runs with interrupts masked, so a
+ * process gives up the CPU only when it blocks, yields or exits.
+ *
+ * Two ways to run one:
+ *   launch()               on the caller's own kernel thread, waiting for it to exit (execve);
+ *   usermode_spawn_async() on a new kernel thread, returning a pid to wait on (spawn). */
+typedef struct proc {
+    uint32_t pid;
+    struct proc *next;          /* list of async processes */
+    bool done;                  /* an async process has exited */
+    int64_t status;
+    thread_t *waiter;           /* thread blocked in usermode_wait on this process */
+
+    /* The state proc_switch moves in and out of the globals. */
+    vmm_as_t as;
+    vmm_as_t *as_obj;           /* the address space to destroy at exit */
+    user_pages_t *pages;
+    uint64_t brk;
+    uint64_t *save;
+    uint64_t rsp0;
+    bool active;
+    env_block_t env;
+    ufile_state_t fds;
+    handle_table_t handles;
+
+    uint64_t entry;             /* where it begins, for a process that has not run yet */
+    uint64_t sp;
+    uint64_t save_area[8];      /* kernel state to unwind to (an async process; launch uses it too) */
+} proc_t;
+
+static bool g_kernel_as_valid;
+static bool g_hook_installed;
+
+static void proc_save(proc_t *p) {
+    p->as = *vmm_current_as();
+    p->pages = g_proc_pages;
+    p->brk = g_brk;
+    p->save = g_save;
+    p->active = g_active;
+    p->rsp0 = gdt_get_rsp0();
+    p->env = g_env;
+    ufile_save(&p->fds);
+    uhandle_save(&p->handles);      /* moves the table out; the global one is now empty */
+}
+
+static void proc_load(proc_t *p) {
+    vmm_switch_as(&p->as);
+    g_proc_pages = p->pages;
+    g_brk = p->brk;
+    g_save = p->save;
+    g_active = p->active;
+    g_env = p->env;
+    ufile_restore(&p->fds);
+    uhandle_restore(&p->handles);   /* the global table is empty here */
+    if (p->rsp0 != 0) gdt_set_rsp0(p->rsp0);
+}
+
+/* thread.c calls this just before the CPU switches threads, with interrupts off. */
+static void proc_switch(thread_t *prev, thread_t *next) {
+    proc_t *from = thread_user_data(prev);
+    proc_t *to = thread_user_data(next);
+    if (from == to) return;
+    if (from != NULL) proc_save(from);
+    if (to != NULL) {
+        proc_load(to);
+    } else {
+        /* A kernel thread runs on the kernel's address space, with no process active. */
+        g_active = false;
+        if (g_kernel_as_valid) vmm_switch_as(&g_kernel_as);
+    }
+}
+
+static void proc_runtime_init(void) {
+    if (!g_kernel_as_valid && thread_user_data(thread_current()) == NULL) {
+        g_kernel_as = *vmm_current_as();
+        g_kernel_as_valid = true;
+    }
+    if (!g_hook_installed) {
+        thread_set_switch_hook(proc_switch);
+        g_hook_installed = true;
+    }
+}
+
+/* Build a process from an ELF image: its address space, segments, stack, argv and
+ * environment. Leaves the caller's address space and globals untouched. On failure returns
+ * NULL with *err set (-2 if the image is not a loadable ET_EXEC x86_64 file, else -1). */
+static proc_t *proc_build(const uint8_t *img, size_t len, int argc, const char *const *argv,
+                          int envc, const char *const *envp, int64_t *err) {
     elf64_ehdr_t eh;
-    if (!elf_validate(img, len, &eh)) return -2;
-    if (argc < 0 || argc > (int)USERMODE_MAX_ARGS) return -1;
-    if (g_spawn_depth >= SPAWN_MAX_DEPTH) return -1;
-    env_block_t *caller_env = kmalloc(sizeof(*caller_env));
-    if (caller_env == NULL) return -1;
-    *caller_env = g_env;
+    if (!elf_validate(img, len, &eh)) {
+        *err = -2;
+        return NULL;
+    }
+    *err = -1;
+    if (argc < 0 || argc > (int)USERMODE_MAX_ARGS) return NULL;
+    proc_t *p = kzalloc(sizeof(*p));
+    if (p == NULL) return NULL;
     if (envc >= 0) {
-        env_block_t *child_env = kmalloc(sizeof(*child_env));
-        bool fit = child_env != NULL && env_copy_in(child_env, envp, envc);
-        if (fit) g_env = *child_env;   /* the child starts with this environment */
-        kfree(child_env);
-        if (!fit) {
-            kfree(caller_env);
-            return -1;
+        if (!env_copy_in(&p->env, envp, envc)) {
+            kfree(p);
+            return NULL;
         }
+    } else {
+        p->env = g_env;             /* the child inherits the caller's environment */
+    }
+    p->as_obj = vmm_create_as();
+    if (p->as_obj == NULL) {
+        kfree(p);
+        return NULL;
     }
 
-    /* The caller's state, restored when the child exits. */
-    vmm_as_t caller_as = *vmm_current_as();
-    bool caller_active = g_active;
-    user_pages_t *caller_pages = g_proc_pages;
-    uint64_t caller_brk = g_brk;
-    uint64_t *caller_save = g_save;
-    uint64_t caller_rsp0 = gdt_get_rsp0();
-    ufile_state_t caller_fds;
-    ufile_save(&caller_fds);
-    /* The caller's handles (about 1 KB) are kept on this stack; nesting depth is capped by
-     * SPAWN_MAX_DEPTH. Every return before the child starts leaves the table untouched. */
-    handle_table_t caller_handles;
-
-    uint64_t child_save[8];
-    vmm_as_t *as = vmm_create_as();
-    if (as == NULL) {
-        g_env = *caller_env;
-        kfree(caller_env);
-        return -1;
-    }
-
-    /* Build the child in its own address space: its segments, stack and argv. */
-    vmm_switch_as(as);
+    vmm_as_t builder_as = *vmm_current_as();
+    vmm_switch_as(p->as_obj);
     user_pages_t *up = kzalloc(sizeof(*up));
     uint64_t entry = 0;
     bool ok = up != NULL && elf_load_segments(img, len, &eh, up, &entry);
@@ -394,34 +476,82 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
                            VMM_PRESENT | VMM_WRITE | VMM_USER | VMM_NX, &dst);
     }
     uint64_t sp = 0;
-    ok = ok && build_argv(argc, argv, &g_env, &sp);
+    ok = ok && build_argv(argc, argv, &p->env, &sp);
+    vmm_switch_as(&builder_as);
     if (!ok) {
-        vmm_switch_as(&caller_as);
         free_user_pages(up);
-        vmm_destroy_as(as);
-        g_env = *caller_env;
-        kfree(caller_env);
+        vmm_destroy_as(p->as_obj);
+        kfree(p);
+        return NULL;
+    }
+
+    p->as = *p->as_obj;
+    p->pages = up;
+    p->brk = USER_HEAP_BASE;        /* a fresh heap; no files open (fds are all zero) */
+    p->entry = entry;
+    p->sp = sp;
+    p->save = p->save_area;
+    p->active = true;
+    handle_table_init(&p->handles);
+    return p;
+}
+
+/* Throw away a process that was built but never ran. */
+static void proc_discard(proc_t *p) {
+    handle_table_close_all(&p->handles);
+    free_user_pages(p->pages);
+    vmm_destroy_as(p->as_obj);
+    kfree(p);
+}
+
+static int64_t launch(const uint8_t *img, size_t len, int argc, const char *const *argv,
+                      int envc, const char *const *envp) {
+    if (g_spawn_depth >= SPAWN_MAX_DEPTH) {
+        elf64_ehdr_t eh;
+        return elf_validate(img, len, &eh) ? -1 : -2;
+    }
+    proc_runtime_init();
+    int64_t err = -1;
+    proc_t *p = proc_build(img, len, argc, argv, envc, envp, &err);
+    if (p == NULL) return err;
+    env_block_t *caller_env = kmalloc(sizeof(*caller_env));
+    if (caller_env == NULL) {
+        proc_discard(p);
         return -1;
     }
 
-    /* The child starts with no open files and its own heap. */
-    ufile_reset();
+    /* The caller's state, restored when the child exits. */
+    thread_t *self = thread_current();
+    proc_t *caller_proc = thread_user_data(self);
+    vmm_as_t caller_as = *vmm_current_as();
+    bool caller_active = g_active;
+    user_pages_t *caller_pages = g_proc_pages;
+    uint64_t caller_brk = g_brk;
+    uint64_t *caller_save = g_save;
+    uint64_t caller_rsp0 = gdt_get_rsp0();
+    *caller_env = g_env;
+    ufile_state_t caller_fds;
+    ufile_save(&caller_fds);
+    /* The caller's handles (about 1 KB) are kept on this stack; nesting depth is capped by
+     * SPAWN_MAX_DEPTH. Saving moves them out and leaves the global table empty for the child. */
+    handle_table_t caller_handles;
     uhandle_save(&caller_handles);
-    g_proc_pages = up;
-    g_brk = USER_HEAP_BASE;
-    g_save = child_save;
+
+    proc_load(p);                    /* the child's address space, env, empty tables */
+    thread_set_user_data(self, p);   /* from here a thread switch saves and restores the child */
     g_spawn_depth++;
-    g_active = true;
-    int64_t status = (int64_t)usermode_run(entry, sp, child_save,
+    int64_t status = (int64_t)usermode_run(p->entry, p->sp, p->save,
                                            gdt_user_code_selector(),
                                            gdt_user_data_selector());
 
-    /* The child exited (usermode_exit unwound to here). Free its address space
-     * and pages, then put the caller back exactly as it was. */
+    /* The child exited (usermode_exit unwound to here). Free its address space and pages,
+     * then put the caller back exactly as it was. */
     g_spawn_depth--;
+    thread_set_user_data(self, caller_proc);
     vmm_switch_as(&caller_as);
-    free_user_pages(up);
-    vmm_destroy_as(as);
+    free_user_pages(p->pages);
+    vmm_destroy_as(p->as_obj);
+    kfree(p);
     uhandle_reset();                 /* the child's remaining handles are released */
     uhandle_restore(&caller_handles);
     ufile_restore(&caller_fds);
@@ -432,6 +562,103 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
     g_save = caller_save;
     g_active = caller_active;
     gdt_set_rsp0(caller_rsp0);
+    return status;
+}
+
+/* -- Async processes: spawn returns at once, wait collects the status ----------------------- */
+
+#define ASYNC_STACK_BYTES (32u * 1024u)   /* kernel stack for a process's system calls */
+#define ASYNC_MAX         16u             /* started and not yet waited for */
+
+static proc_t *g_async_procs;
+static uint32_t g_next_pid = 1;
+static unsigned g_async_count;
+
+/* The end of an async process: free what it owned, record the status, wake a waiter, and
+ * stop this thread for good. (The thread and its stack are not reclaimed yet.) */
+static void proc_finish(proc_t *p, int64_t status) {
+    (void)thread_critical_enter();   /* never undone: this thread does not run again */
+    if (g_kernel_as_valid) vmm_switch_as(&g_kernel_as);
+    free_user_pages(p->pages);
+    p->pages = NULL;
+    g_proc_pages = NULL;
+    vmm_destroy_as(p->as_obj);
+    p->as_obj = NULL;
+    uhandle_reset();                 /* closes the handles it still holds */
+    g_active = false;
+    p->status = status;
+    p->done = true;
+    if (p->waiter != NULL) thread_wake(p->waiter);
+    thread_finish_current();
+    for (;;) thread_yield();         /* not reached: a DONE thread is never scheduled */
+}
+
+/* The body of an async process's kernel thread. proc_switch has already loaded the process,
+ * so this just drops to ring 3 and, when the process exits, cleans up. */
+static void proc_thread_main(void) {
+    proc_t *p = thread_user_data(thread_current());
+    int64_t status = (int64_t)usermode_run(p->entry, p->sp, p->save,
+                                           gdt_user_code_selector(),
+                                           gdt_user_data_selector());
+    proc_finish(p, status);
+}
+
+int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv,
+                             int envc, const char *const *envp,
+                             uint32_t inherit, uint32_t rights) {
+    if (g_async_count >= ASYNC_MAX) return -1;
+    proc_runtime_init();
+    uint8_t *img = NULL;
+    uint64_t len = 0;
+    if (!ufile_load_file(path, &img, &len)) {
+        klog_note(KLOG_PROC, "[proc] cannot load %s\n", path);
+        return -1;
+    }
+    int64_t err = -1;
+    proc_t *p = proc_build(img, (size_t)len, argc, argv, envc, envp, &err);
+    kfree(img);
+    if (p == NULL) return err;
+
+    if (inherit != 0) {
+        /* The child's table is new, so its first handle is slot 0 at generation 1. */
+        handle_t h = handle_transfer(uhandle_table(), inherit, &p->handles, rights);
+        if (h != USERMODE_INHERITED_HANDLE) {
+            proc_discard(p);
+            return -1;
+        }
+    }
+    thread_t *t = thread_create_sized(proc_thread_main, ASYNC_STACK_BYTES);
+    if (t == NULL) {
+        proc_discard(p);
+        return -1;
+    }
+    p->pid = g_next_pid++;
+    thread_set_user_data(t, p);
+    p->next = g_async_procs;
+    g_async_procs = p;
+    g_async_count++;
+    klog_note(KLOG_PROC, "[proc] spawn async %s pid=%u\n", path, (unsigned)p->pid);
+    return (int64_t)p->pid;
+}
+
+static proc_t **async_find(uint32_t pid) {
+    proc_t **pp = &g_async_procs;
+    while (*pp != NULL && (*pp)->pid != pid) pp = &(*pp)->next;
+    return pp;
+}
+
+int64_t usermode_wait(uint32_t pid) {
+    proc_t *p = *async_find(pid);
+    if (p == NULL || p->waiter != NULL) return -1;
+    while (!p->done) {
+        p->waiter = thread_current();
+        (void)thread_block_until(THREAD_NO_DEADLINE);
+    }
+    int64_t status = p->status;
+    proc_t **pp = async_find(pid);   /* the list may have changed while we slept */
+    if (*pp == p) *pp = p->next;
+    g_async_count--;
+    kfree(p);
     return status;
 }
 

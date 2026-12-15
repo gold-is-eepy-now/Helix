@@ -68,6 +68,7 @@ struct thread {
     uint64_t ticks;
     uint64_t wake_at;   /* deadline in ticks for a timed wait; THREAD_NO_DEADLINE otherwise */
     bool timed_out;     /* set by thread_tick when wake_at passed */
+    void *user_data;    /* a ring-3 process thread keeps its process here */
 };
 
 /* Implemented in thread_switch.S. */
@@ -80,6 +81,7 @@ static thread_t *g_current;
 static uint64_t g_next_thread_id;
 static uintptr_t g_bump_vaddr;
 static uint64_t g_now;      /* ticks since boot; advanced by thread_tick */
+static thread_switch_hook_t g_switch_hook;
 
 /* The next READY thread after `cur` in round-robin order, or NULL if none is READY.
  * Scanning forward from `cur` gives every READY thread a turn in list order. */
@@ -103,15 +105,15 @@ static void wait_for_wakeup(thread_t *cur) {
             cur->state = THREAD_RUNNING;
             return;
         }
-        /* While a user process is running, its address space and kernel stack are global
-         * state that a switch would leave behind. So a process that blocks idles in place
-         * instead of letting kernel threads run. */
-        thread_t *next = usermode_is_active() ? NULL : rr_next_ready(cur);
+        /* A process's address space, kernel stack and per-process tables are swapped by the
+         * switch hook, so a blocked process lets any other READY thread run. */
+        thread_t *next = rr_next_ready(cur);
         if (next != NULL) {
             klog_event(KLOG_SCHED, "block %llu -> %llu", (unsigned long long)cur->id,
                        (unsigned long long)next->id);
             next->state = THREAD_RUNNING;
             g_current = next;
+            if (g_switch_hook != NULL) g_switch_hook(cur, next);
             /* Park here; the thread that switches back to us marks us RUNNING. */
             thread_switch_to(&cur->ctx, &next->ctx);
             return;
@@ -151,6 +153,12 @@ void thread_init(void) {
 }
 
 thread_t *thread_create(void (*entry)(void)) {
+    return thread_create_sized(entry, THREAD_STACK_BYTES);
+}
+
+thread_t *thread_create_sized(void (*entry)(void), uint32_t stack_bytes) {
+    uint32_t stack = (stack_bytes + PAGE_SIZE - 1u) / PAGE_SIZE * PAGE_SIZE;
+    if (stack < THREAD_STACK_BYTES) stack = THREAD_STACK_BYTES;
     thread_t *t = kzalloc(sizeof(thread_t));
     if (t == NULL) return NULL;
     t->id = g_next_thread_id++;
@@ -162,7 +170,7 @@ thread_t *thread_create(void (*entry)(void)) {
     g_run_queue = t;
 
     uintptr_t vaddr = (uintptr_t)g_bump_vaddr;
-    for (uintptr_t a = vaddr; a < (uintptr_t)(vaddr + THREAD_STACK_BYTES); a += PAGE_SIZE) {
+    for (uintptr_t a = vaddr; a < (uintptr_t)(vaddr + stack); a += PAGE_SIZE) {
         uint64_t f = pmm_alloc_frame();
         if (f == 0) {
             g_run_queue = t->next; /* unlink; thread never ran */
@@ -174,13 +182,13 @@ thread_t *thread_create(void (*entry)(void)) {
             return NULL;
         }
     }
-    g_bump_vaddr += THREAD_STACK_BYTES;
+    g_bump_vaddr += stack;
     /* A new thread has no saved state; its resume point is simply `entry`
      * running on the fresh stack (16-byte aligned, per the SysV ABI). */
     t->ctx.rip = (uint64_t)(uintptr_t)entry;
     /* The first resume `ret`s into entry with rsp = this value. The SysV ABI wants
      * rsp == 8 (mod 16) at a function's first instruction, so leave 8 bytes, not 16. */
-    t->ctx.rsp = vaddr + THREAD_STACK_BYTES - 8u;
+    t->ctx.rsp = vaddr + stack - 8u;
     t->ctx.rflags = THREAD_INITIAL_RFLAGS;
     t->ctx.cs = 0x08;  /* kernel code selector */
     t->ctx.ss = 0x10;  /* kernel data selector */
@@ -200,6 +208,7 @@ void thread_yield(void) {
     cur->state = THREAD_READY;
     next->state = THREAD_RUNNING;
     g_current = next; /* the switch never returns here; record who now runs */
+    if (g_switch_hook != NULL) g_switch_hook(cur, next);
     /* Saves cur's callee-saved registers and this call's resume rip/rsp/
      * rflags into cur->ctx, then loads next's context and jumps into it.
      * When this thread is scheduled again, control returns here and the
@@ -268,6 +277,7 @@ void thread_tick(void) {
     cur->state = THREAD_READY;
     next->state = THREAD_RUNNING;
     g_current = next;
+    if (g_switch_hook != NULL) g_switch_hook(cur, next);
     /* Load-only: the ISR saved cur's context above, so just resume next. */
     thread_switch_load(&next->ctx);
 }
@@ -373,6 +383,18 @@ void thread_receiver_main(void) {
 
 thread_t *thread_current(void) {
     return g_current;
+}
+
+void *thread_user_data(const thread_t *thread) {
+    return thread != NULL ? thread->user_data : NULL;
+}
+
+void thread_set_user_data(thread_t *thread, void *data) {
+    if (thread != NULL) thread->user_data = data;
+}
+
+void thread_set_switch_hook(thread_switch_hook_t hook) {
+    g_switch_hook = hook;
 }
 
 void thread_demo_main(void) {
