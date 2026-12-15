@@ -5,9 +5,11 @@
  * the kernel's uptime clock. The sleep check proves the wait is timer-based: a spin loop
  * would also pass, so the check also requires the uptime to advance by the full wait. */
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "libhelix.h"
@@ -61,6 +63,61 @@ static void check_numbers(void)
     check(strtoul("123abc", &end, 10) == 123UL && end != NULL && *end == 'a',
           "strtoul stops at the first non-digit and sets end");
     check(strtoul("-1", NULL, 10) == (unsigned long)-1, "strtoul negates as unsigned");
+}
+
+static void check_number_limits(void)
+{
+    const long long_max = (long)(~0UL >> 1);
+    char *end = NULL;
+    const char *text;
+
+    check(strtol("0x1f", NULL, 0) == 31 && strtol("010", NULL, 0) == 8 && strtol("-42", NULL, 10) == -42,
+          "strtol base 0 follows C (0x hex, leading 0 octal) and signs work");
+    check(strtol("1f", NULL, 16) == 31 && strtol("0x1f", NULL, 16) == 31, "strtol base 16 accepts an optional 0x");
+
+    errno = 0;
+    check(strtol("99999999999999999999", NULL, 10) == long_max && errno == ERANGE,
+          "strtol clamps to LONG_MAX and sets ERANGE on overflow");
+    errno = 0;
+    check(strtol("-99999999999999999999", NULL, 10) == -long_max - 1 && errno == ERANGE,
+          "strtol clamps to LONG_MIN and sets ERANGE on negative overflow");
+    errno = 0;
+    check(strtoul("99999999999999999999", NULL, 10) == ~0UL && errno == ERANGE,
+          "strtoul returns ULONG_MAX and sets ERANGE on overflow");
+
+    text = "12";
+    errno = 0;
+    check(strtol(text, &end, 1) == 0 && errno == EINVAL && end == text, "strtol rejects base 1 with EINVAL");
+    text = "0xg";
+    check(strtol(text, &end, 16) == 0 && end == text + 1, "strtol takes 0 from \"0xg\" and stops at the x");
+}
+
+static void check_time(void)
+{
+    time_t t = 0;
+    struct tm *tm = gmtime(&t);
+    check(tm->tm_year == 70 && tm->tm_mon == 0 && tm->tm_mday == 1 && tm->tm_wday == 4 && tm->tm_yday == 0,
+          "gmtime(0) is Thursday 1970-01-01");
+
+    t = 951782400;
+    tm = gmtime(&t);
+    check(tm->tm_year == 100 && tm->tm_mon == 1 && tm->tm_mday == 29 && tm->tm_wday == 2 && tm->tm_yday == 59,
+          "gmtime handles a leap day (2000-02-29, Tuesday)");
+
+    t = 1700000000;
+    tm = gmtime(&t);
+    check(tm->tm_year == 123 && tm->tm_mon == 10 && tm->tm_mday == 14 && tm->tm_hour == 22 &&
+          tm->tm_min == 13 && tm->tm_sec == 20 && tm->tm_wday == 2 && tm->tm_yday == 317,
+          "gmtime(1700000000) is Tue 2023-11-14 22:13:20 UTC");
+
+    t = -1;
+    tm = gmtime(&t);
+    check(tm->tm_year == 69 && tm->tm_mon == 11 && tm->tm_mday == 31 && tm->tm_hour == 23 &&
+          tm->tm_sec == 59 && tm->tm_wday == 3 && tm->tm_yday == 364,
+          "gmtime(-1) is Wed 1969-12-31 23:59:59");
+
+    time_t now = time(NULL);
+    check(now >= 1700000000, "time() reads a wall clock dated after November 2023");
 }
 
 static void check_sorting(void)
@@ -125,6 +182,8 @@ int main(int argc, char **argv)
     check_strings();
     check_ctype();
     check_numbers();
+    check_number_limits();
+    check_time();
     check_sorting();
     check_file();
     check_sleep();

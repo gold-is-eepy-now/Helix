@@ -27,6 +27,7 @@
 #include "syscall.h"
 #include "klog.h"
 #include "thread.h"
+#include "time.h"
 #include "channel.h"
 #include "uhandle.h"
 #include "usermode.h"
@@ -56,6 +57,7 @@ static uint64_t handle_channel_recv(uint64_t a1, uint64_t a2, uint64_t a3, uint6
 static uint64_t handle_channel_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_sleep_ms(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_uptime_ms(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_time(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_duplicate(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
@@ -95,6 +97,7 @@ void syscall_init(void) {
     syscall_table[SYSCALL_CHANNEL_CREATE] = handle_channel_create;
     syscall_table[SYSCALL_SLEEP_MS]     = handle_sleep_ms;
     syscall_table[SYSCALL_UPTIME_MS]    = handle_uptime_ms;
+    syscall_table[SYSCALL_TIME]         = handle_time;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -199,6 +202,13 @@ static uint64_t handle_sleep_ms(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
 static uint64_t handle_uptime_ms(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
     return thread_now() * THREAD_TICK_MS;
+}
+
+/* Wall-clock seconds since the Unix epoch (boot epoch from the CMOS RTC plus uptime), or 0
+ * when the kernel has no wall clock. */
+static uint64_t handle_time(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    return time_epoch();
 }
 
 /* Ring-3 channels. A channel is an object, and a process reaches it only through a handle in

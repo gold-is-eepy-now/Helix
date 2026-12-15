@@ -321,6 +321,11 @@ uint64_t helix_uptime_ms(void)
     return helix_syscall(SYS_UPTIME_MS, 0, 0, 0, 0, 0, 0, 0);
 }
 
+uint64_t helix_time(void)
+{
+    return helix_syscall(SYS_TIME, 0, 0, 0, 0, 0, 0, 0);
+}
+
 void *helix_thread_create(void (*entry)(void))
 {
     uint64_t result = helix_syscall(SYS_THREAD_CREATE,

@@ -281,10 +281,16 @@ runtime subset with its own machine test. Also added and tested in `/bin/libctes
 classes, `toupper`/`tolower`), `strtoul`, `qsort` and `bsearch`. `qsort` is a
 heapsort, so it is in place and needs no allocation, but it is NOT stable.
 
-Still missing: a complete C library. There is no `time.h`, no math, and no
-`setjmp`. `strtol`/`strtoul` do not detect overflow (no `ERANGE`) or reject a bad
-base. `fopen` reads and writes files only (no `freopen`, `setvbuf`, or buffering).
-There is also no fork, and only one ring-3 process runs at a time.
+`strtol` and `strtoul` clamp on overflow and set `ERANGE`, reject a bad base with
+`EINVAL`, and follow C for base 0 (`0x` hex, leading `0` octal). `time.h` has `time()`
+(`SYS_TIME`, 41: the CMOS clock plus uptime) and UTC `gmtime`, checked against fixed
+dates including a leap day and a time before 1970. The wall-clock read was only seen
+working under QEMU's emulated clock, not on real hardware.
+
+Still missing: a complete C library. There is no `localtime`/`mktime`/`strftime` (no
+time zones), no `clock_gettime`, no math, and no `setjmp`. `fopen` reads and writes
+files only (no `freopen`, `setvbuf`, or buffering). There is also no fork, and only
+one ring-3 process runs at a time.
 
 ## M10 — Driver framework and isolated drivers 🚧
 

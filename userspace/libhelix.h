@@ -91,6 +91,7 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_CHANNEL_CREATE     38   /* channel_create() -> handle, or -1 */
 #define SYS_SLEEP_MS           39   /* sleep_ms(ms): timer-based, at least ms */
 #define SYS_UPTIME_MS          40   /* uptime_ms() -> ms since boot */
+#define SYS_TIME               41   /* time() -> Unix seconds, 0 if no wall clock */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
 struct helix_stat {
@@ -190,6 +191,8 @@ void helix_yield(void);
 void helix_sleep_ms(uint32_t ms);
 /* Milliseconds since boot, in 10 ms steps. */
 uint64_t helix_uptime_ms(void);
+/* Seconds since 1970-01-01 UTC, or 0 if the kernel has no wall clock. */
+uint64_t helix_time(void);
 void *helix_thread_create(void (*entry)(void));
 
 /* Channel IPC. */

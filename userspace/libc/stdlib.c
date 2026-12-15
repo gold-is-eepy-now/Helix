@@ -46,48 +46,37 @@ void abort(void) {
     helix_exit(134);
 }
 
-/* Parses an optional sign, then digits in `base` (2..36; 0 means 10, or 16 with a
- * 0x prefix). Stops at the first character that is not a digit. */
-long strtol(const char *s, char **end, int base) {
-    const char *p = s;
-    int neg = 0;
-    while (*p == ' ' || *p == '\t') p++;
-    if (*p == '-') { neg = 1; p++; } else if (*p == '+') { p++; }
-    if (base == 0) {
-        base = 10;
-        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { base = 16; p += 2; }
-    }
-    long v = 0;
-    int any = 0;
-    for (;; p++) {
-        int d;
-        if (*p >= '0' && *p <= '9') d = *p - '0';
-        else if (*p >= 'a' && *p <= 'z') d = *p - 'a' + 10;
-        else if (*p >= 'A' && *p <= 'Z') d = *p - 'A' + 10;
-        else break;
-        if (d >= base) break;
-        v = v * base + d;
-        any = 1;
-    }
-    if (end != NULL) *end = (char *)(any ? p : s);
-    return neg ? -v : v;
-}
+#define HELIX_ULONG_MAX (~0UL)
+#define HELIX_LONG_MAX  ((long)(HELIX_ULONG_MAX >> 1))
 
-int atoi(const char *s) {
-    return (int)strtol(s, NULL, 10);
-}
-
-/* Same digits and base rules as strtol. A leading '-' negates the result as unsigned,
- * as C specifies. There is no ERANGE check, so overflow wraps. */
-unsigned long strtoul(const char *s, char **end, int base) {
+/* Shared parser for strtol and strtoul. Skips white space, takes an optional sign, then
+ * digits in `base` (2..36). Base 0 picks 16 for a 0x prefix, 8 for a leading 0, else 10;
+ * base 16 also accepts 0x. Stops at the first character that is not a digit. Sets *neg to
+ * the sign and *overflow if the magnitude does not fit an unsigned long. A bad base sets
+ * errno to EINVAL and converts nothing. */
+static unsigned long parse_magnitude(const char *s, char **end, int base, int *neg, int *overflow) {
     const char *p = s;
-    int neg = 0;
-    while (*p == ' ' || *p == '\t') p++;
-    if (*p == '-') { neg = 1; p++; } else if (*p == '+') { p++; }
-    if (base == 0) {
-        base = 10;
-        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { base = 16; p += 2; }
+    *neg = 0;
+    *overflow = 0;
+    if (base < 0 || base == 1 || base > 36) {
+        errno = EINVAL;
+        if (end != NULL) *end = (char *)s;
+        return 0;
     }
+    while (*p == ' ' || (*p >= '\t' && *p <= '\r')) p++;
+    if (*p == '-') { *neg = 1; p++; } else if (*p == '+') { p++; }
+
+    int hex_prefix = p[0] == '0' && (p[1] == 'x' || p[1] == 'X');
+    if (hex_prefix && (base == 0 || base == 16)) {
+        /* Only treat 0x as a prefix when a hex digit follows; otherwise "0" is the number. */
+        char c = p[2];
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+            p += 2;
+            base = 16;
+        }
+    }
+    if (base == 0) base = (p[0] == '0') ? 8 : 10;
+
     unsigned long v = 0;
     int any = 0;
     for (;; p++) {
@@ -97,10 +86,39 @@ unsigned long strtoul(const char *s, char **end, int base) {
         else if (*p >= 'A' && *p <= 'Z') d = *p - 'A' + 10;
         else break;
         if (d >= base) break;
+        if (v > (HELIX_ULONG_MAX - (unsigned long)d) / (unsigned long)base) *overflow = 1;
         v = v * (unsigned long)base + (unsigned long)d;
         any = 1;
     }
     if (end != NULL) *end = (char *)(any ? p : s);
+    return v;
+}
+
+/* On overflow the result is clamped to LONG_MAX or LONG_MIN and errno is set to ERANGE. */
+long strtol(const char *s, char **end, int base) {
+    int neg, overflow;
+    unsigned long v = parse_magnitude(s, end, base, &neg, &overflow);
+    unsigned long limit = (unsigned long)HELIX_LONG_MAX + (neg ? 1UL : 0UL);
+    if (overflow || v > limit) {
+        errno = ERANGE;
+        return neg ? -HELIX_LONG_MAX - 1 : HELIX_LONG_MAX;
+    }
+    return neg ? (long)(0UL - v) : (long)v;
+}
+
+int atoi(const char *s) {
+    return (int)strtol(s, NULL, 10);
+}
+
+/* Same parsing as strtol. A leading '-' negates the result as unsigned, as C specifies.
+ * On overflow the result is ULONG_MAX and errno is ERANGE. */
+unsigned long strtoul(const char *s, char **end, int base) {
+    int neg, overflow;
+    unsigned long v = parse_magnitude(s, end, base, &neg, &overflow);
+    if (overflow) {
+        errno = ERANGE;
+        return HELIX_ULONG_MAX;
+    }
     return neg ? 0UL - v : v;
 }
 

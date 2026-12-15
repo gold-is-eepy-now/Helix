@@ -64,6 +64,7 @@ enum {
     SYSCALL_CHANNEL_CREATE,   /* channel_create() -> handle in the process table, or -1 */
     SYSCALL_SLEEP_MS,         /* sleep_ms(ms) -> 0 after at least ms (timer-based; capped at 60000) */
     SYSCALL_UPTIME_MS,        /* uptime_ms() -> milliseconds since boot, 10 ms resolution */
+    SYSCALL_TIME,             /* time() -> seconds since 1970-01-01 UTC from the CMOS clock, 0 if none */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */
