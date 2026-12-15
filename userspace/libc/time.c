@@ -50,3 +50,24 @@ struct tm *gmtime(const time_t *t) {
     out.tm_isdst = 0;
     return &out;
 }
+
+/* Days since 1970-01-01 for a civil date (H. Hinnant); month is 1..12. */
+static long days_from_civil(long y, long m, long d) {
+    y -= m <= 2;
+    long era = floor_div(y, 400);
+    long yoe = y - era * 400;
+    long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+time_t mktime(struct tm *tm) {
+    /* Fold whole years out of the month so the date maths sees month 0..11. */
+    long month = tm->tm_mon;
+    long year = (long)tm->tm_year + 1900 + floor_div(month, 12);
+    month -= floor_div(month, 12) * 12;
+    long days = days_from_civil(year, month + 1, 1) + (tm->tm_mday - 1);
+    time_t t = (time_t)(days * 86400L + (long)tm->tm_hour * 3600L + (long)tm->tm_min * 60L + tm->tm_sec);
+    *tm = *gmtime(&t);
+    return t;
+}

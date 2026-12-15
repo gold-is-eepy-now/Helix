@@ -6,6 +6,7 @@
  * would also pass, so the check also requires the uptime to advance by the full wait. */
 #include <ctype.h>
 #include <errno.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,6 +121,46 @@ static void check_time(void)
     check(now >= 1700000000, "time() reads a wall clock dated after November 2023");
 }
 
+static jmp_buf g_jump;
+
+static void jump_out(int value)
+{
+    longjmp(g_jump, value);
+}
+
+static void check_setjmp(void)
+{
+    volatile int passes = 0;
+    int r = setjmp(g_jump);
+    passes++;
+    if (r == 0) jump_out(7);   /* comes back here with r == 7 */
+    check(r == 7 && passes == 2, "longjmp returns the given value from a nested call to setjmp");
+
+    volatile int zero_passes = 0;
+    r = setjmp(g_jump);
+    zero_passes++;
+    if (r == 0) longjmp(g_jump, 0);   /* a value of 0 must become 1 */
+    check(r == 1 && zero_passes == 2, "longjmp with 0 makes setjmp return 1");
+}
+
+static void check_mktime(void)
+{
+    time_t t = 1700000000;
+    struct tm copy = *gmtime(&t);
+    check(mktime(&copy) == 1700000000, "mktime reverses gmtime");
+
+    time_t pre = -86401;
+    struct tm before = *gmtime(&pre);
+    check(mktime(&before) == -86401, "mktime reverses gmtime before 1970");
+
+    struct tm spill = { .tm_year = 100, .tm_mon = 12, .tm_mday = 32, .tm_hour = 25, .tm_min = 61, .tm_sec = 61 };
+    time_t got = mktime(&spill);
+    /* Month 12 of 2000 is January 2001; day 32 is 1 Feb; 25:61:61 is 02:02:01 the next day. */
+    check(spill.tm_year == 101 && spill.tm_mon == 1 && spill.tm_mday == 2 && spill.tm_hour == 2 &&
+          spill.tm_min == 2 && spill.tm_sec == 1 && got == 981079321,
+          "mktime normalises out-of-range fields (2001-02-02 02:02:01 UTC)");
+}
+
 static void check_sorting(void)
 {
     int values[] = { 5, 2, 9, 1, 5, 6 };
@@ -184,6 +225,8 @@ int main(int argc, char **argv)
     check_numbers();
     check_number_limits();
     check_time();
+    check_mktime();
+    check_setjmp();
     check_sorting();
     check_file();
     check_sleep();

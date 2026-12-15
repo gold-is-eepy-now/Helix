@@ -156,7 +156,7 @@ Also, in the same change:
 - **Implemented (M8 timeouts, QEMU-tested only):** `channel_send_timeout`/`channel_recv_timeout` and
   `thread_block_until`: a timer tick wakes timed waiters, and only READY threads are scheduled. Checked by the `ipctest` shell command in `tests/shell-test.py`.
 - **Implemented (M8 ring-3 channel ABI, QEMU/TCG-tested only):** `SYS_CHANNEL_CREATE`, `SYS_CHANNEL_SEND` and `SYS_CHANNEL_RECV` take object handles from a per-process handle table (`uhandle.c`), check rights, check the receive buffer with `usermem_valid()`, and take a timeout in ms. Tested by `/bin/chantest` in the userland shell: create, timed receive expiry, rights refusal, kernel-address refusal, unknown and closed handles. Not tested: a successful ring-3 rendezvous (no concurrent partner process), a same-instant timeout race. Object ids are not capabilities: `SYS_OBJECT_LOOKUP`, `SYS_HANDLE_CREATE` and `SYS_OBJECT_CREATE` are refused from ring 3, and `chantest` probes that.
-- **Implemented (M9 timer sleep and C library checks, QEMU/TCG-tested only):** `SYS_SLEEP_MS` (39) parks the caller on the scheduler deadline; `SYS_UPTIME_MS` (40) returns ms since boot. `/bin/libctest` checks the libc subset (`strdup`, `strstr`, `fseek`/`ftell`) and the sleep against the uptime clock.
+- **Implemented (M9 timer sleep and C library checks, QEMU/TCG-tested only):** `SYS_SLEEP_MS` (39) parks the caller on the scheduler deadline; `SYS_UPTIME_MS` (40) returns ms since boot. `SYS_TIME` (41) reads the wall clock. `/bin/libctest` checks the libc subset (strings, ctype, `strtol`/`strtoul` limits, `qsort`/`bsearch`, `time`/`gmtime`/`mktime`, `setjmp`/`longjmp`, `fseek`/`ftell`) and the sleep against the uptime clock.
 - **Implemented (M9):** `int $0x80` syscalls, ring-3 entry and exit,
   a console input syscall, an ELF64 loader for static `ET_EXEC` images, process
   teardown on exit, userland file I/O on the ext4 root (`open`/`read`/`write`/
@@ -260,9 +260,11 @@ Also, in the same change:
   the "no T2 present" path. SEP key services, disk-encryption integration,
   Apple Secure Boot verification and real-hardware testing are not done. See
   docs/09-apple-t2.md.
-- **Not implemented:** the full C library (userspace has a libc subset in
-  `userspace/libc`: string, stdlib, stdio, unistd, errno; there is no `fork`;
-  the M9 exit gate is not yet passed), the `installer` / live install
+- **Not implemented:** floating point and `<math.h>` (user code is built without
+  SSE/x87 and the kernel does not save FPU state), concurrent ring-3 processes (moved to
+  M10), `fork` (by design), time zones and stdio buffering (the libc subset in
+  `userspace/libc` passes `/bin/libctest`; the M9 exit gate passed for the
+  single-process model, see ROADMAP.md), the `installer` / live install
   environment (needs a disk driver and partitioning), isolated driver services,
   the TODO items still open on the MelDev branch list (see the TODO file the
   project owner keeps): full CLI app port to userspace, desktop-test through

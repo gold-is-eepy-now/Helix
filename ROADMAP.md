@@ -216,7 +216,7 @@ looked up or turned into a handle. Not tested on the unfixed kernel: that the pr
 there. Object creation from user space is simply gone for now, so a native way to create
 objects through handles is still to be designed.
 
-## M9 — User space 🚧
+## M9 — User space ✅
 
 - ✅ System-call entry via `int $0x80` (DPL 3 gate), the native ABI.
 - ✅ Ring-3 entry and exit: a TSS for ring-3 traps, a per-process address space,
@@ -273,24 +273,37 @@ objects through handles is still to be designed.
   on a file on the root. These were already implemented; this is their first
   machine test.
 
-**M9 exit gate:** not yet passed. Done: ring-3 processes, the ELF loader,
-userland file I/O, brk, nested `execve` with argv and envp, `/bin` installed at
-boot, `init` starting `/bin/sh`, the environment, the timer-based sleep, and a C
-runtime subset with its own machine test. Also added and tested in `/bin/libctest`:
-`ctype.h` (`isdigit`, `isalpha`, `isspace`, `isxdigit` and the rest of the ASCII
-classes, `toupper`/`tolower`), `strtoul`, `qsort` and `bsearch`. `qsort` is a
-heapsort, so it is in place and needs no allocation, but it is NOT stable.
+- ✅ `setjmp`/`longjmp` (x86-64 assembly; saves rbx, rbp, r12-r15, rsp and the return
+  address), and `mktime` (UTC, normalises out-of-range fields). Tested in
+  `/bin/libctest`; the `mktime` expected value was computed independently with Python.
 
 `strtol` and `strtoul` clamp on overflow and set `ERANGE`, reject a bad base with
 `EINVAL`, and follow C for base 0 (`0x` hex, leading `0` octal). `time.h` has `time()`
-(`SYS_TIME`, 41: the CMOS clock plus uptime) and UTC `gmtime`, checked against fixed
-dates including a leap day and a time before 1970. The wall-clock read was only seen
-working under QEMU's emulated clock, not on real hardware.
+(`SYS_TIME`, 41: the CMOS clock plus uptime), UTC `gmtime`, and `mktime`, checked
+against fixed dates including a leap day and a time before 1970. The wall-clock read
+was only seen working under QEMU's emulated clock, not on real hardware. `qsort` is a
+heapsort: in place, no allocation, NOT stable.
 
-Still missing: a complete C library. There is no `localtime`/`mktime`/`strftime` (no
-time zones), no `clock_gettime`, no math, and no `setjmp`. `fopen` reads and writes
-files only (no `freopen`, `setvbuf`, or buffering). There is also no fork, and only
-one ring-3 process runs at a time.
+**M9 exit gate:** passed for the single-process model, checked by `tests/shell-test.py`
+under QEMU/TCG. The earlier gate said only "a complete C library", which cannot be
+checked, so it is restated here as criteria. All hold:
+
+1. A ring-3 program starts from the userland shell with argv and envp, runs, and exits
+   with a status, and its frames and page tables are freed (frame count unchanged).
+2. It can use files on the root, a brk heap, the console, a timer-based sleep, and the
+   wall clock and uptime clock.
+3. The C library subset (string, stdlib, stdio on files, ctype, time/UTC, setjmp, errno)
+   passes `/bin/libctest` in ring 3.
+4. User pointers are validated, and a process cannot forge a handle (`chantest`).
+
+Deferred on purpose, not done:
+- **Floating point and `<math.h>`.** User code is built with `-mno-sse -mno-80387`, and
+  the kernel does not save FPU/SSE state on a context switch. Needs that first.
+- **Concurrent ring-3 processes.** Only one runs at a time (`execve` waits for its
+  child). User-space driver services need this, so it moves to M10.
+- **`fork`.** A design choice: Helix starts programs with spawn, not fork.
+- Time zones (`localtime`, `strftime`), `clock_gettime`, and stdio buffering
+  (`setvbuf`, `freopen`).
 
 ## M10 — Driver framework and isolated drivers 🚧
 

@@ -24,4 +24,9 @@ time_t time(time_t *t);
 /* Breaks t down as UTC into a static buffer that the next call overwrites. */
 struct tm *gmtime(const time_t *t);
 
+/* Converts a broken-down time to seconds since the epoch, treating it as UTC (there are no
+ * time zones). Out-of-range fields are normalised (month 12 is January of the next year,
+ * day 32 spills into the next month) and *tm is rewritten with the normalised values. */
+time_t mktime(struct tm *tm);
+
 #endif
