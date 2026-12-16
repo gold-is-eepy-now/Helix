@@ -49,6 +49,7 @@ native object model. They are not the foundation.
 | Scheduler, threads, IPC | ✅ threads/scheduler working, machine-tested (M7); ✅ IPC rendezvous channels working, machine-tested (M8) |
 | User space / ELF / syscalls | 🚧 ring-3 entry, syscall gate, console input, ELF64 loader, file I/O on the root, brk heap, nested `execve` with argv and environment, `/bin` installed at boot and `/bin/init` starting `/bin/sh`, machine-tested (M9); libc-style runtime still partial |
 | Userland shell (`usershell`) | 🚧 ring-3 program with its own line editor, history, built-ins and `/bin` programs, machine-tested; runtime is minimal (not a libc) |
+| Desktop, first boot, sign-in and apps (`docs/23-desktop.md`) | 🚧 first-account and sign-in screens, desktop, Start menu, Terminal, Text Editor, My Computer, Settings (five themes), Network ping, text shell (QEMU screenshots in the doc); accounts do not survive reboot yet (RAM-disk root); not tested on real hardware |
 | Graphics (`docs/12-graphics.md`) | 🚧 virtio-gpu device found and its display list read (QEMU only); the desktop still draws to the GOP framebuffer |
 | Sign-in, desktop and TUI shell | 🚧 boot goes to a graphical sign-in screen (accounts in `/etc/users`, PBKDF2 hashes); Ctrl+Alt+T opens the TUI shell and returns; Esc on the desktop signs out; QEMU-tested only |
 | Graphical desktop (`desktop`) | 🚧 Windows-7-style desktop: glass window frames, taskbar with Start orb, My Computer (Explorer-style folder browsing, a file preview, New folder, New file, Copy, Edit, Delete), Network (ping and name lookup), Settings (five themes, Aero Blue default), About, Terminal, Text Editor, Browser (plain http:// pages as text), clock, taskbar with hover, running dots and Show Desktop, two-column Start menu with search, right-click desktop menu, minimise and maximise, window shadows, PS/2 or USB mouse pointer; no translucency or blur yet; QEMU-tested only |
@@ -110,6 +111,20 @@ helix/
 ├── CLAUDE.md
 └── third-party.zip Planned doom support, before building extract me!! delete the old third-party folder
 ```
+
+---
+
+## Screenshots
+
+Taken from QEMU; see [docs/23-desktop.md](docs/23-desktop.md) for every screen.
+
+| First boot: create the first account | Sign-in | Desktop |
+| --- | --- | --- |
+| ![First boot](docs/images/desktop/02-first-boot-create-account.png) | ![Sign-in](docs/images/desktop/18-sign-in.png) | ![Desktop](docs/images/desktop/05-desktop.png) |
+
+| Start menu | Terminal (`sysinfo`) | Settings |
+| --- | --- | --- |
+| ![Start menu](docs/images/desktop/06-start-menu.png) | ![Terminal](docs/images/desktop/10-terminal-sysinfo.png) | ![Settings](docs/images/desktop/20-settings-aero-blue.png) |
 
 ---
 

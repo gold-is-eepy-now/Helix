@@ -171,7 +171,7 @@ Also, in the same change:
 - **Implemented (boot to sign-in, QEMU-tested only):** with a framebuffer, boot goes
   to the sign-in screen (`ui.c`) after holding the boot log on screen for 15 seconds, so it can be read on a machine with no keyboard. Ctrl+Alt+T (Ctrl+T on serial) opens the TUI
   shell on screen and returns. Esc on the desktop signs out. Without a framebuffer, the
-  serial shell runs as before.
+  serial shell runs as before. Screens and behaviour: docs/23-desktop.md.
 - **Implemented (ACPI tables and PCI listing, QEMU-tested only):** the RSDP from Limine, the XSDT/RSDT and FADT (with the DSDT), each table's checksum; `acpi` and `pci` shell commands. No AML interpreter yet. See docs/16-acpi.md.
 - **Implemented (SPI, controller detect and init, QEMU-tested only for the absent path):** generic SPI layer (`spi.c`) and the Intel LPSS GSPI controller 8086:9CE6 (`intel_lpss_gspi.c`): BAR0, reset, readback verification, polled 8-bit transfers. No transfer has run on hardware; the Air is untested. Clock rate fixed at the slowest SCR. See docs/17-spi.md.
 - **Implemented (Apple top-case, read-only probe, QEMU-tested only for the refusal path):** `topcase` clocks one 256-byte frame from the keyboard with no commands sent; the CRC variant is unconfirmed. Not run on the Air. See docs/18-topcase.md.
