@@ -25,6 +25,8 @@ Status: first slice, tested under QEMU/TCG only (kernel shell `devtest`, run by 
   They now fail there (they are still used by kernel threads). Before this, a user program could
   map any physical frame or start a thread at an address of its choice in ring 0.
 
+The first real user of these calls is `/bin/vblkdrv` (docs/30-ring3-driver.md).
+
 ## What `devtest` proves, and what it does not
 - A read-only handle on the virtio-blk common configuration page lets a ring-3 process read the
   device status register and see 0x0F, which is real device state (QEMU's model), while a writable

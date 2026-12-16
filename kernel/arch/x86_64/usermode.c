@@ -605,7 +605,8 @@ static void proc_thread_main(void) {
 
 static int64_t spawn_async_common(const char *path, int argc, const char *const *argv,
                                   int envc, const char *const *envp,
-                                  handle_table_t *from, uint32_t inherit, uint32_t rights) {
+                                  handle_table_t *from, const handle_t *srcs,
+                                  const uint32_t *rights, size_t nhandles) {
     if (g_async_count >= ASYNC_MAX) return -1;
     proc_runtime_init();
     uint8_t *img = NULL;
@@ -619,10 +620,11 @@ static int64_t spawn_async_common(const char *path, int argc, const char *const 
     kfree(img);
     if (p == NULL) return err;
 
-    if (inherit != 0) {
-        /* The child's table is new, so its first handle is slot 0 at generation 1. */
-        handle_t h = handle_transfer(from, inherit, &p->handles, rights);
-        if (h != USERMODE_INHERITED_HANDLE) {
+    /* The child's table is new, so its handles land in slots 0, 1, ... at generation 1, which is
+     * where the program expects them: USERMODE_INHERITED_HANDLE + i. */
+    for (size_t i = 0; i < nhandles; i++) {
+        handle_t h = handle_transfer(from, srcs[i], &p->handles, rights[i]);
+        if (h != USERMODE_INHERITED_HANDLE + (handle_t)i) {
             proc_discard(p);
             return -1;
         }
@@ -644,15 +646,17 @@ static int64_t spawn_async_common(const char *path, int argc, const char *const 
 int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv,
                              int envc, const char *const *envp,
                              uint32_t inherit, uint32_t rights) {
-    return spawn_async_common(path, argc, argv, envc, envp, uhandle_table(), inherit, rights);
+    if (inherit == 0) return spawn_async_common(path, argc, argv, envc, envp, uhandle_table(), NULL, NULL, 0);
+    return spawn_async_common(path, argc, argv, envc, envp, uhandle_table(), &inherit, &rights, 1);
 }
 
 /* For kernel code only: the inherited handle comes from `from` (for example the kernel's own
  * handle table) instead of the calling process's. This is how a ring-3 driver is given the first
  * capability it holds; ring 3 itself can only pass on what it already has. */
 int64_t usermode_spawn_async_from(const char *path, int argc, const char *const *argv,
-                                  handle_table_t *from, handle_t src, uint32_t rights) {
-    return spawn_async_common(path, argc, argv, -1, NULL, from, src, rights);
+                                  handle_table_t *from, const handle_t *srcs,
+                                  const uint32_t *rights, size_t nhandles) {
+    return spawn_async_common(path, argc, argv, -1, NULL, from, srcs, rights, nhandles);
 }
 
 static proc_t **async_find(uint32_t pid) {

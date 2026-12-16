@@ -4,6 +4,7 @@
 #define HELIX_VIRTIO_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "pci.h"
@@ -49,5 +50,19 @@ void virtio_driver_ok(virtio_dev_t *dev);
 /* Send one request and wait (up to about two seconds) for the device's answer. The
  * request is copied into the queue's buffer, and the response is copied out. */
 bool virtio_submit(virtq_t *q, const void *req, uint32_t req_len, void *resp, uint32_t resp_len);
+
+/* Where a virtio device's registers live, for handing to a driver that runs outside the kernel.
+ * All three structures must be in one memory BAR (true of QEMU's devices). */
+typedef struct {
+    uint64_t bar_phys;               /* physical base of that BAR */
+    uint32_t common_off, notify_off, device_off;   /* offsets of the three structures in it */
+    uint32_t notify_mult;
+    uint32_t span;                   /* bytes from the BAR base to the end of the last structure */
+} virtio_layout_t;
+
+/* Find the index-th virtio device with this PCI device ID, turn on its memory decoding and bus
+ * mastering, and report its register layout. Nothing is mapped into the kernel and the device is
+ * not reset or configured: the caller hands the layout to a ring-3 driver that does all of that. */
+bool virtio_probe_layout(uint16_t device_id, size_t index, virtio_layout_t *out);
 
 #endif /* HELIX_VIRTIO_H */

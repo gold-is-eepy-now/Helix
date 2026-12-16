@@ -322,8 +322,11 @@ Deferred on purpose, not done:
   does not. `/bin/blksvc` runs in ring 3, owns a 16-sector disk in its own address space and
   serves read/write over a channel (`/bin/blksvctest` is the client). The disk is plain memory,
   not a device, and a sector moves as 64 one-word messages because ring 3 has no shared memory.
-  No real driver (virtio-blk, UHCI, ...) runs in ring 3: that needs syscalls to map device
-  registers, allocate DMA memory and receive interrupts, all behind capabilities. Not started.
+  Separately, a real driver now runs in ring 3: `/bin/vblkdrv` drives the second virtio-blk
+  disk through two capabilities (registers and a DMA buffer): handshake, virtqueue, polled
+  reads and writes, verified from the host side too (docs/30-ring3-driver.md, kernel shell `rdrv`).
+  It is a one-shot test driver, not yet a service other processes can use, it is polled (no
+  interrupts for ring 3), and there is no IOMMU, so it is not isolated from the device's DMA.
 - ✅ A real device driver: virtio-blk (`kernel/src/virtio_blk.c`, `docs/23-virtio-blk.md`)
   on the virtio 1.0 transport. It registers `vblk1` as a block device; the `fat` command
   reads a FAT32 volume on it, and `vblk selftest` writes, reads back and restores sectors.
@@ -340,7 +343,8 @@ Deferred on purpose, not done:
   `SYS_DEVICE_INFO` (45) reports a region's physical address to a holder of INSPECT, and `devtest`
   runs it on a 4-page contiguous buffer. Still missing: a way for a process to *request* DMA memory
   (today the kernel allocates it and grants it), an IOMMU (this QEMU setup has none, so a ring-3
-  driver that programs DMA could still point a device at any memory), interrupt delivery to a process, port I/O, and a `Driver.Control`-style capability kind.
+  driver that programs DMA could still point a device at any memory), interrupt delivery to a process,
+  port I/O, and a `Driver.Control`-style capability kind.
   See docs/29-device-capabilities.md.
 
 **M10 exit gate:** not passed. The framework, the ramdisk and a real device driver

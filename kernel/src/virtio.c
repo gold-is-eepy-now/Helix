@@ -254,3 +254,47 @@ bool virtio_submit(virtq_t *q, const void *req, uint32_t req_len, void *resp, ui
     memcpy(resp, q->buf + VIRTIO_RESP_OFF, resp_len);
     return true;
 }
+
+bool virtio_probe_layout(uint16_t device_id, size_t index, virtio_layout_t *out) {
+    memset(out, 0, sizeof *out);
+    pci_function_t fn;
+    if (!pci_find_device((uint16_t)VIRTIO_VENDOR_ID, device_id, index, &fn)) return false;
+    if ((cfg32(&fn, 0x04) & (1u << 20)) == 0) return false;               /* no capability list */
+
+    int bar_used = -1;
+    bool have_common = false, have_notify = false;
+    uint8_t pos = cfg8(&fn, PCI_CAP_PTR) & 0xFCu;
+    for (int guard = 0; pos != 0 && guard < 48; guard++) {
+        if (cfg8(&fn, pos) == PCI_CAP_VENDOR) {
+            uint8_t type = cfg8(&fn, pos + 3u);
+            uint8_t bar = cfg8(&fn, pos + 4u);
+            uint32_t off = cfg32(&fn, pos + 8u);
+            uint32_t len = cfg32(&fn, pos + 12u);
+            if (type == CAP_COMMON || type == CAP_NOTIFY || type == CAP_DEVICE) {
+                if (bar >= 6 || (bar_used >= 0 && bar_used != bar)) return false;   /* one BAR only */
+                bar_used = bar;
+                if (off + len > out->span) out->span = off + len;
+                if (type == CAP_COMMON) { out->common_off = off; have_common = true; }
+                else if (type == CAP_NOTIFY) {
+                    out->notify_off = off;
+                    out->notify_mult = cfg32(&fn, pos + 16u);
+                    have_notify = true;
+                } else out->device_off = off;
+            }
+        }
+        pos = cfg8(&fn, pos + 1u) & 0xFCu;
+    }
+    if (!have_common || !have_notify || bar_used < 0) return false;
+
+    uint32_t lo = cfg32(&fn, PCI_BAR0 + 4u * (uint32_t)bar_used);
+    if ((lo & 1u) != 0) return false;                                      /* an I/O BAR */
+    uint64_t phys = lo & ~0xFu;
+    if (((lo >> 1) & 3u) == 2u) phys |= (uint64_t)cfg32(&fn, PCI_BAR0 + 4u * (uint32_t)(bar_used + 1)) << 32;
+    if (phys == 0 || (phys & 0xFFFu) != 0) return false;
+    out->bar_phys = phys;
+
+    uint32_t cmd = cfg32(&fn, PCI_COMMAND);
+    pci_config_write32(fn.bus, fn.device, fn.function, PCI_COMMAND,
+                       (cmd & 0xFFFFu) | PCI_CMD_MEMORY | PCI_CMD_BUSMASTER);
+    return true;
+}

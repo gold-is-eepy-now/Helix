@@ -43,6 +43,7 @@
 #include "net_dns.h"
 #include "net_http.h"
 #include "virtio_gpu.h"
+#include "virtio.h"
 #include "virtio_blk.h"
 #include "device.h"
 #include "uhandle.h"
@@ -1268,19 +1269,24 @@ static void devtest_dec(char *buf, uint64_t v) {
     buf[n] = 0;
 }
 
+/* The kernel-side table the grants start from (see devtest_run). */
+static handle_table_t *grant_table(void) {
+    static handle_table_t table;
+    static bool ready;
+    if (!ready) { handle_table_init(&table); ready = true; }
+    return &table;
+}
+
 static int64_t devtest_run(object_t *region, uint32_t rights, const char *mode, const char *arg,
                            const char *arg2) {
     /* A table of its own: the shared kernel table can be full, and the grant should not depend on
      * what else the kernel is holding. */
-    static handle_table_t grant_table;
-    static bool grant_ready;
-    if (!grant_ready) { handle_table_init(&grant_table); grant_ready = true; }
-    handle_table_t *kt = &grant_table;
+    handle_table_t *kt = grant_table();
     handle_t h = handle_create(kt, region, OBJECT_RIGHT_ALL);
     if (h == 0) { kprintf("devtest: could not create the kernel-side handle\n"); return -1; }
     const char *argv[5] = { "/bin/devtest", mode, arg, arg2, NULL };
     int argc = arg2 != NULL ? 4 : (arg != NULL ? 3 : 2);
-    int64_t pid = usermode_spawn_async_from("/bin/devtest", argc, argv, kt, h, rights);
+    int64_t pid = usermode_spawn_async_from("/bin/devtest", argc, argv, kt, &h, &rights, 1);
     int64_t status = -1;
     kprintf("devtest: spawned %s pid=%lld\n", mode, (long long)pid);
     if (pid > 0) status = usermode_wait((uint32_t)pid);
@@ -1361,6 +1367,52 @@ static void cmd_devtest(int argc, char **argv) {
         ok = false;
     }
     kprintf("devtest: %s\n", ok ? "PASS" : "FAIL");
+}
+
+/* rdrv
+ * Run the virtio-blk driver in ring 3 (docs/30-ring3-driver.md) against the SECOND virtio-blk disk,
+ * the one the kernel driver does not open. The kernel only finds the device, turns on its PCI
+ * decoding and bus mastering, and grants two capabilities: the register BAR and a 4-page DMA
+ * buffer. Everything else (reset, feature handshake, queue setup, requests) is done by /bin/vblkdrv. */
+static void cmd_rdrv(int argc, char **argv) {
+    (void)argc; (void)argv;
+    virtio_layout_t lay;
+    if (!virtio_probe_layout(0x1042u, 1, &lay)) {
+        kprintf("rdrv: no second virtio-blk device (QEMU: add another -device virtio-blk-pci,disable-legacy=on)\n");
+        return;
+    }
+    uint32_t pages = (lay.span + 4095u) / 4096u;
+    uintptr_t dma = pmm_alloc_frames(4);
+    if (dma == 0) { kprintf("rdrv: no contiguous memory\n"); return; }
+    memset(vmm_phys_to_virt(dma), 0, 4 * 4096);
+    object_t *bar = device_region_create(lay.bar_phys, (uint64_t)pages * 4096u, true);
+    object_t *buf = device_region_create(dma, 4 * 4096, false);
+    handle_table_t *kt = grant_table();
+    handle_t hs[2] = { 0, 0 };
+    if (bar != NULL) hs[0] = handle_create(kt, bar, OBJECT_RIGHT_ALL);
+    if (buf != NULL) hs[1] = handle_create(kt, buf, OBJECT_RIGHT_ALL);
+    int64_t st = -1;
+    if (hs[0] != 0 && hs[1] != 0) {
+        char a1[21], a2[21], a3[21], a4[21], a5[21];
+        devtest_dec(a1, lay.common_off);
+        devtest_dec(a2, lay.notify_off);
+        devtest_dec(a3, lay.notify_mult);
+        devtest_dec(a4, lay.device_off);
+        devtest_dec(a5, pages);
+        const char *av[7] = { "/bin/vblkdrv", a1, a2, a3, a4, a5, NULL };
+        uint32_t rights[2] = { OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
+                               OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_INSPECT };
+        int64_t pid = usermode_spawn_async_from("/bin/vblkdrv", 6, av, kt, hs, rights, 2);
+        if (pid > 0) st = usermode_wait((uint32_t)pid);
+    }
+    for (int i = 0; i < 2; i++) if (hs[i] != 0) handle_close(kt, hs[i]);
+    if (bar != NULL) object_release(bar);
+    if (buf != NULL) object_release(buf);
+    /* A driver that exited cleanly reset the device first, so the device no longer touches the
+     * buffer and the frames can go back. After a failure the device may still be using them, so
+     * they are deliberately leaked rather than handed to someone else. */
+    if (st == 0) pmm_free_frames(dma, 4);
+    kprintf("rdrv: ring-3 driver %s (exit %lld)\n", st == 0 ? "PASS" : "FAIL", (long long)st);
 }
 
 /* vblk | vblk selftest
@@ -2996,6 +3048,7 @@ const command_t helix_commands[] = {
     {"xhci", "xHCI (USB 3) controller discovery, read-only", cmd_xhci},
     {"disk", "list SATA disks on the AHCI controller and read sector 0", cmd_disk},
     {"vblk", "the virtio block device: size, or `vblk selftest`", cmd_vblk},
+    {"rdrv", "run the virtio-blk driver in ring 3 on the second virtio disk", cmd_rdrv},
     {"devtest", "give a ring-3 process device-region capabilities and check its rights", cmd_devtest},
     {"fat", "read a FAT32 volume on a block device: info, ls, cat, sum", cmd_fat},
     {"tcplisten", "accept one TCP connection on a port, answer one line, close", cmd_tcplisten},

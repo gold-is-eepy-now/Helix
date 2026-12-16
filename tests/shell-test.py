@@ -245,6 +245,18 @@ def main():
     vblk_img = os.path.join(os.path.dirname(VARS), "helix-vblk-test.img")
     vblk_big = make_fat_image(vblk_img, label="VIRTIOFAT", seed=3)
 
+    # A third disk, for the ring-3 driver: 1 MiB, sector 5 holds a marker and a pattern. The kernel's
+    # own virtio-blk driver opens the first virtio disk only; this one is left to /bin/vblkdrv.
+    rdrv_img = os.path.join(os.path.dirname(VARS), "helix-rdrv-test.img")
+    with open(rdrv_img, "wb") as f:
+        f.truncate(1024 * 1024)
+        f.seek(5 * 512)
+        sector = bytearray(512)
+        sector[0:30] = b"HELIX-RING3-DRIVER-MARKER-0005"
+        for i in range(32, 512):
+            sector[i] = (i * 5 + 3) % 251
+        f.write(sector)
+
     cmd = [
         "qemu-system-x86_64",
         "-M", "q35", "-m", QEMU_MEM,
@@ -253,7 +265,9 @@ def main():
         "-drive", f"file={IMAGE},format=raw,if=ide,index=0,media=disk",
         *(["-drive", f"file={fat_img},format=raw,if=ide,index=1,media=disk"] if fat_big is not None else []),
         *(["-drive", f"file={vblk_img},format=raw,if=none,id=vd0",
-           "-device", "virtio-blk-pci,drive=vd0,disable-legacy=on"] if vblk_big is not None else []),
+           "-device", "virtio-blk-pci,drive=vd0,disable-legacy=on",
+           "-drive", f"file={rdrv_img},format=raw,if=none,id=vd1",
+           "-device", "virtio-blk-pci,drive=vd1,disable-legacy=on"] if vblk_big is not None else []),
         "-chardev", f"socket,id=ser0,path={SERIAL_SOCK},server=on,wait=off",
         "-serial", "chardev:ser0",
         "-monitor", f"unix:{MONITOR_SOCK},server=on,wait=off",
@@ -773,6 +787,27 @@ def main():
             check("devtest: the kernel sees the writes of the process", "kernel sees the process's writes: yes", timeout=90)
             check("devtest: a read-only handle leaves the data untouched", "data untouched: yes", timeout=90)
             check("devtest reaches its passing result", "devtest: PASS", timeout=90)
+            # M10: the virtio-blk driver running in ring 3 on the second virtio disk.
+            ser.send("rdrv\n")
+            check("rdrv: map the device registers", "vblkdrv map the device registers: ok", timeout=90)
+            check("rdrv: learn the DMA buffer's physical address", "vblkdrv learn the DMA buffer's physical address: ok", timeout=90)
+            check("rdrv: map the DMA buffer", "vblkdrv map the DMA buffer: ok", timeout=90)
+            check("rdrv: reset the device", "vblkdrv reset the device: ok", timeout=90)
+            check("rdrv: the device offers VIRTIO_F_VERSION_1", "vblkdrv the device offers VIRTIO_F_VERSION_1: ok", timeout=90)
+            check("rdrv: the device accepts the features", "vblkdrv the device accepts the features: ok", timeout=90)
+            check("rdrv: the device has a request queue", "vblkdrv the device has a request queue: ok", timeout=90)
+            check("rdrv: enable the queue", "vblkdrv enable the queue: ok", timeout=90)
+            check("rdrv: the device reports 2048 sectors (the 1 MiB disk the harness made)", "vblkdrv the device reports 2048 sectors (the 1 MiB disk the harness made): ok", timeout=90)
+            check("rdrv: read sector 5", "vblkdrv read sector 5: ok", timeout=90)
+            check("rdrv: sector 5 holds the marker the host wrote", "vblkdrv sector 5 holds the marker the host wrote: ok", timeout=90)
+            check("rdrv: write sector 9", "vblkdrv write sector 9: ok", timeout=90)
+            check("rdrv: sector 9 reads back what was written", "vblkdrv sector 9 reads back what was written: ok", timeout=90)
+            check("rdrv: sector 5 is unchanged by the write", "vblkdrv sector 5 is unchanged by the write: ok", timeout=90)
+            check("rdrv: a read past the end of the disk gets an error status from the device", "vblkdrv a read past the end of the disk gets an error status from the device: ok", timeout=90)
+            check("rdrv: the driver still works after the error", "vblkdrv the driver still works after the error: ok", timeout=90)
+            check("rdrv: reset the device before exiting", "vblkdrv reset the device before exiting: ok", timeout=90)
+            check("rdrv: the driver reaches its passing result", "vblkdrv: PASS", timeout=90)
+            check("rdrv: the kernel reports the driver passed", "rdrv: ring-3 driver PASS", timeout=90)
             ser.send("vblk selftest\n")
             check("vblk reads across a chunk boundary", "vblk: read 8 sectors across a chunk boundary: ok", timeout=60)
             check("vblk writes in both ways", "vblk: write 8 sectors (a 5-sector call and 3 single sectors): ok", timeout=60)
@@ -957,6 +992,23 @@ def main():
         except subprocess.TimeoutExpired:
             proc.kill()
         shutil.rmtree(SOCK_DIR, ignore_errors=True)
+
+    # Host-side proof for the ring-3 driver: QEMU has exited, so read the disk file itself.
+    # Sector 9 must hold the pattern /bin/vblkdrv wrote by DMA, and the sectors next to it, and the
+    # marker sector the driver only read, must be exactly as the host made them.
+    if vblk_big is not None:
+        try:
+            with open(rdrv_img, "rb") as f:
+                disk = f.read()
+            want9 = bytes((i * 11 + 7) % 253 for i in range(512))
+            check_true("host: sector 9 of the ring-3 driver's disk holds the pattern it wrote",
+                       disk[9 * 512:10 * 512] == want9)
+            check_true("host: the sectors next to it are untouched",
+                       disk[8 * 512:9 * 512] == bytes(512) and disk[10 * 512:11 * 512] == bytes(512))
+            check_true("host: the marker sector it only read is unchanged",
+                       disk[5 * 512:5 * 512 + 30] == b"HELIX-RING3-DRIVER-MARKER-0005")
+        except OSError as e:
+            check_true(f"host: could not read the ring-3 driver's disk ({e})", False)
 
     print("[shell-test] --- captured serial transcript (tail) ---")
     try:

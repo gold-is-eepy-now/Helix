@@ -49,9 +49,11 @@ int64_t usermode_spawn_env(const char *path, int argc, const char *const *argv,
  * rights `rights`: the caller must hold OBJECT_RIGHT_DUPLICATE on it and `rights` must be a
  * subset of its own. The child finds it as USERMODE_INHERITED_HANDLE. Fails if it cannot be
  * passed on. At most 16 processes may be started and not yet waited for. */
-/* Kernel-only variant: the child's inherited handle is `src` in table `from`. */
+/* Kernel-only variant: the child receives srcs[i] from table `from`, with rights[i], as handle
+ * USERMODE_INHERITED_HANDLE + i. */
 int64_t usermode_spawn_async_from(const char *path, int argc, const char *const *argv,
-                                  handle_table_t *from, handle_t src, uint32_t rights);
+                                  handle_table_t *from, const handle_t *srcs,
+                                  const uint32_t *rights, size_t nhandles);
 int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv,
                              int envc, const char *const *envp,
                              uint32_t inherit, uint32_t rights);
