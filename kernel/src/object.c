@@ -38,8 +38,13 @@ void object_manager_init(void) {
 
 object_t *object_create(object_type_t type, size_t payload_size,
                         object_destroy_fn destroy) {
-    if (!g_initialized || type <= OBJECT_TYPE_NONE || type > OBJECT_TYPE_CAPABILITY ||
-        g_next_object_id == 0) {
+    /* Only the first six types can be created. The later enum values (DEVICE, BLOCK_DEVICE, ...)
+     * are refused here, which means device_create() and the other users of them get NULL today;
+     * that was true before device regions existed and is left alone. DEVICE_REGION is allowed
+     * because device.c needs it (docs/29-device-capabilities.md). */
+    bool creatable = type > OBJECT_TYPE_NONE &&
+                     (type <= OBJECT_TYPE_CAPABILITY || type == OBJECT_TYPE_DEVICE_REGION);
+    if (!g_initialized || !creatable || g_next_object_id == 0) {
         return NULL;
     }
     object_t *object = kzalloc(sizeof(*object));

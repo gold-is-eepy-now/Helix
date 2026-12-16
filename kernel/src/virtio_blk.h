@@ -20,4 +20,8 @@ block_device_t *virtio_blk_device(void);
  * machine fails part-way. */
 bool virtio_blk_selftest(void);
 
+/* Physical address of the device's common configuration registers (for the device-capability
+ * test). False if there is no virtio-blk device. */
+bool virtio_blk_common_phys(uint64_t *phys);
+
 #endif /* HELIX_VIRTIO_BLK_H */

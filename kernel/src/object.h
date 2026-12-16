@@ -22,6 +22,7 @@ typedef enum {
     OBJECT_TYPE_NETWORK_INTERFACE,
     OBJECT_TYPE_DISPLAY_SURFACE,
     OBJECT_TYPE_INPUT_DEVICE,
+    OBJECT_TYPE_DEVICE_REGION,   /* a range of physical memory a driver may map (device.h) */
 } object_type_t;
 
 enum {

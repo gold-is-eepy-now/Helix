@@ -603,9 +603,9 @@ static void proc_thread_main(void) {
     proc_finish(p, status);
 }
 
-int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv,
-                             int envc, const char *const *envp,
-                             uint32_t inherit, uint32_t rights) {
+static int64_t spawn_async_common(const char *path, int argc, const char *const *argv,
+                                  int envc, const char *const *envp,
+                                  handle_table_t *from, uint32_t inherit, uint32_t rights) {
     if (g_async_count >= ASYNC_MAX) return -1;
     proc_runtime_init();
     uint8_t *img = NULL;
@@ -621,7 +621,7 @@ int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv
 
     if (inherit != 0) {
         /* The child's table is new, so its first handle is slot 0 at generation 1. */
-        handle_t h = handle_transfer(uhandle_table(), inherit, &p->handles, rights);
+        handle_t h = handle_transfer(from, inherit, &p->handles, rights);
         if (h != USERMODE_INHERITED_HANDLE) {
             proc_discard(p);
             return -1;
@@ -639,6 +639,20 @@ int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv
     g_async_count++;
     klog_note(KLOG_PROC, "[proc] spawn async %s pid=%u\n", path, (unsigned)p->pid);
     return (int64_t)p->pid;
+}
+
+int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv,
+                             int envc, const char *const *envp,
+                             uint32_t inherit, uint32_t rights) {
+    return spawn_async_common(path, argc, argv, envc, envp, uhandle_table(), inherit, rights);
+}
+
+/* For kernel code only: the inherited handle comes from `from` (for example the kernel's own
+ * handle table) instead of the calling process's. This is how a ring-3 driver is given the first
+ * capability it holds; ring 3 itself can only pass on what it already has. */
+int64_t usermode_spawn_async_from(const char *path, int argc, const char *const *argv,
+                                  handle_table_t *from, handle_t src, uint32_t rights) {
+    return spawn_async_common(path, argc, argv, -1, NULL, from, src, rights);
 }
 
 static proc_t **async_find(uint32_t pid) {

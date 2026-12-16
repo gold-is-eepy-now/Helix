@@ -333,6 +333,13 @@ int64_t helix_spawn_async(const char *path, const char *const *argv, const char 
                                   (uint64_t)(uintptr_t)envp, (uint64_t)inherit, (uint64_t)rights, 0, 0);
 }
 
+int helix_device_map(handle_t region, void *va, size_t pages, int writable)
+{
+    uint64_t r = helix_syscall(SYS_DEVICE_MAP, region, (uint64_t)(uintptr_t)va, pages,
+                               writable ? 1 : 0, 0, 0, 0);
+    return r == 0 ? 0 : -1;
+}
+
 int64_t helix_wait(int64_t pid)
 {
     return (int64_t)helix_syscall(SYS_WAIT, (uint64_t)pid, 0, 0, 0, 0, 0, 0);

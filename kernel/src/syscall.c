@@ -29,6 +29,7 @@
 #include "thread.h"
 #include "time.h"
 #include "channel.h"
+#include "device.h"
 #include "uhandle.h"
 #include "usermode.h"
 #include "vmm.h"
@@ -60,6 +61,7 @@ static uint64_t handle_uptime_ms(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t
 static uint64_t handle_time(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_spawn(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_device_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_duplicate(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
@@ -102,6 +104,7 @@ void syscall_init(void) {
     syscall_table[SYSCALL_TIME]         = handle_time;
     syscall_table[SYSCALL_SPAWN]        = handle_spawn;
     syscall_table[SYSCALL_WAIT]         = handle_wait;
+    syscall_table[SYSCALL_DEVICE_MAP]   = handle_device_map;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -139,8 +142,17 @@ static uint64_t handle_test(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, 
     return 0;
 }
 
+/* SYS_ALLOC, SYS_FREE, SYS_MAP, SYS_UNMAP, SYS_THREAD_CREATE and SYS_THREAD_EXIT are the kernel's
+ * own smoke-test calls: they take raw kernel pointers, raw physical addresses or a code address to
+ * run in ring 0. A ring-3 process must not reach them, so they fail there. Ring 3 gets memory
+ * from brk and device memory from SYS_DEVICE_MAP. */
+static bool kernel_only_call(void) {
+    return usermode_is_active();
+}
+
 static uint64_t handle_alloc(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (kernel_only_call()) return UINT64_MAX;
     void *ptr = kmalloc(a1);
     if (ptr == NULL) return UINT64_MAX;
     kprintf("[syscall] alloc %llu bytes at %p\n", a1, ptr);
@@ -149,6 +161,7 @@ static uint64_t handle_alloc(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
 
 static uint64_t handle_free(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (kernel_only_call()) return UINT64_MAX;
     kfree((void *)(uintptr_t)a1);
     kprintf("[syscall] free %p\n", (void *)(uintptr_t)a1);
     return 0;
@@ -156,6 +169,7 @@ static uint64_t handle_free(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, 
 
 static uint64_t handle_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7; (void)a3;
+    if (kernel_only_call()) return UINT64_MAX;
     if (!vmm_map(a1, a2, VMM_PRESENT | VMM_WRITE)) {
         return UINT64_MAX;
     }
@@ -165,6 +179,7 @@ static uint64_t handle_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
 
 static uint64_t handle_unmap(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (kernel_only_call()) return UINT64_MAX;
     if (!vmm_unmap(a1)) {
         return UINT64_MAX;
     }
@@ -174,6 +189,7 @@ static uint64_t handle_unmap(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
 
 static uint64_t handle_thread_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (kernel_only_call()) return UINT64_MAX;
     thread_t *t = thread_create((void (*)(void))(uintptr_t)a1);
     if (t == NULL) return UINT64_MAX;
     kprintf("[syscall] thread created\n");
@@ -182,6 +198,7 @@ static uint64_t handle_thread_create(uint64_t a1, uint64_t a2, uint64_t a3, uint
 
 static uint64_t handle_thread_exit(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (kernel_only_call()) return UINT64_MAX;
     kprintf("[syscall] thread exiting\n");
     thread_exit_current();
     return 0;
@@ -548,6 +565,52 @@ static uint64_t handle_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, 
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
     if (a1 > UINT32_MAX) return UINT64_MAX;
     return (uint64_t)usermode_wait((uint32_t)a1);
+}
+
+/* SYS_DEVICE_MAP(handle, va, pages, writable): map the first `pages` pages of a device region into
+ * the calling process at `va`. The handle must be an OBJECT_TYPE_DEVICE_REGION handle with READ;
+ * `writable` additionally needs WRITE. `va` must be page aligned and the whole range must lie in
+ * the device window and be unmapped, and the region must be at least `pages` long. The pages are
+ * user, non-executable, and uncached for device registers. They belong to the device, not the
+ * process, so process exit unmaps them without freeing the frames (vmm_destroy_as frees only
+ * page-table frames). */
+#define DEVICE_VA_BASE   0x20000000ULL
+#define DEVICE_VA_LIMIT  0x30000000ULL
+#define DEVICE_MAP_MAX_PAGES 256u
+#define DEVICE_PTE_PCD   (1ULL << 4)
+
+static uint64_t handle_device_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a5; (void)a6; (void)a7;
+    if (!usermode_is_active()) return UINT64_MAX;            /* a ring-3 call only */
+    if (a1 > UINT32_MAX || a4 > 1) return UINT64_MAX;
+    if ((a2 & 0xFFFu) != 0 || a3 == 0 || a3 > DEVICE_MAP_MAX_PAGES) return UINT64_MAX;
+    if (a2 < DEVICE_VA_BASE || a2 + a3 * 4096u > DEVICE_VA_LIMIT) return UINT64_MAX;
+
+    uint32_t need = OBJECT_RIGHT_READ | (a4 ? OBJECT_RIGHT_WRITE : 0u);
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a1, need, OBJECT_TYPE_DEVICE_REGION);
+    if (obj == NULL) return UINT64_MAX;
+    /* handle_get returned a retained reference; copy what we need out of the region, then drop it
+     * so no path below can leak it. The mapping does not need the object afterwards: the handle
+     * keeps it alive for as long as the process may use it. */
+    uint64_t phys, bytes;
+    bool uncached;
+    bool found = device_region_info(obj, &phys, &bytes, &uncached);
+    object_release(obj);
+    if (!found || a3 * 4096u > bytes) return UINT64_MAX;
+
+    for (uint64_t i = 0; i < a3; i++) {
+        uint64_t cur_phys, cur_flags;
+        if (vmm_get_mapping(a2 + i * 4096u, &cur_phys, &cur_flags)) return UINT64_MAX;   /* in use */
+    }
+    uint64_t flags = VMM_PRESENT | VMM_USER | VMM_NX | (a4 ? VMM_WRITE : 0u) |
+                     (uncached ? DEVICE_PTE_PCD : 0u);
+    for (uint64_t i = 0; i < a3; i++) {
+        if (!vmm_map(a2 + i * 4096u, phys + i * 4096u, flags)) {
+            for (uint64_t j = 0; j < i; j++) (void)vmm_unmap(a2 + j * 4096u);
+            return UINT64_MAX;
+        }
+    }
+    return 0;
 }
 
 void syscall_dispatch(registers_t *regs) {

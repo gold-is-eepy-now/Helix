@@ -67,6 +67,7 @@ enum {
     SYSCALL_TIME,             /* time() -> seconds since 1970-01-01 UTC from the CMOS clock, 0 if none */
     SYSCALL_SPAWN,            /* spawn(path, argv, envp, inherit, rights) -> pid; the child runs concurrently */
     SYSCALL_WAIT,             /* wait(pid) -> the child's exit status; blocks until it exits */
+    SYSCALL_DEVICE_MAP,       /* device_map(handle, va, pages, writable) -> 0 or -1; see docs/29 */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */

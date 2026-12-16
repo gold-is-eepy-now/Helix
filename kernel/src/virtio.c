@@ -114,6 +114,7 @@ static volatile uint8_t *map_bar(virtio_dev_t *dev, uint8_t bar) {
         }
     }
     dev->bar_virt[bar] = (volatile uint8_t *)(uintptr_t)virt;
+    dev->bar_phys[bar] = phys;
     return dev->bar_virt[bar];
 }
 
@@ -129,7 +130,7 @@ static bool read_caps(virtio_dev_t *dev) {
             uint32_t len = cfg32(&dev->fn, pos + 12u);
             volatile uint8_t *base = map_bar(dev, bar);
             if (base == NULL || off + len > MMIO_WINDOW_SPAN) return false;
-            if (type == CAP_COMMON) dev->common = base + off;
+            if (type == CAP_COMMON) { dev->common = base + off; dev->common_phys = dev->bar_phys[bar] + off; }
             else if (type == CAP_NOTIFY) {
                 dev->notify = base + off;
                 dev->notify_mult = cfg32(&dev->fn, pos + 16u);

@@ -329,7 +329,18 @@ Deferred on purpose, not done:
   reads a FAT32 volume on it, and `vblk selftest` writes, reads back and restores sectors.
   Polled, one device, kernel-resident (not isolated). Tested under QEMU/TCG only. The
   `runtime/optional_drivers` adapters are still outlines, not working drivers.
-- ⛔ Device capabilities such as `Driver.Control`: not defined as capability kinds.
+- 🚧 Device capabilities: a *device region* object (`OBJECT_TYPE_DEVICE_REGION`, `kernel/src/device.c`)
+  names a range of physical memory; `SYS_DEVICE_MAP` (44) maps it into a ring-3 process if the
+  caller holds a handle with READ (and WRITE for a writable mapping). Only kernel code can create
+  a region or give a process its first handle (`usermode_spawn_async_from`); ring 3 has no way to
+  name a physical address. The kernel shell's `devtest` hands a process the virtio-blk register
+  page read-only (it reads the device status 0x0F), a RAM page read-write and a RAM page
+  read-only. The raw smoke-test syscalls (`SYS_ALLOC`/`FREE`/`MAP`/`UNMAP`/`THREAD_CREATE`/
+  `THREAD_EXIT`) used to be callable from ring 3 with ambient authority and are now refused.
+  Still missing: DMA memory a device can address (and an IOMMU, which QEMU's q35 setup here does
+  not use, so a ring-3 driver that programs DMA could still point a device at any memory),
+  interrupt delivery to a process, port I/O, and a `Driver.Control`-style capability kind.
+  See docs/29-device-capabilities.md.
 
 **M10 exit gate:** not passed. The framework, the ramdisk and a real device driver
 (virtio-blk) are boot-tested and ring-3 processes now run concurrently. Isolation is still to

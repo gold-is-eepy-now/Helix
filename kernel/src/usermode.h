@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "object.h"
+
 /* Start a user program that writes one line and exits with status 7. Returns the
  * exit status, or -1 if the process could not be set up. */
 int64_t usermode_run_test(void);
@@ -47,6 +49,9 @@ int64_t usermode_spawn_env(const char *path, int argc, const char *const *argv,
  * rights `rights`: the caller must hold OBJECT_RIGHT_DUPLICATE on it and `rights` must be a
  * subset of its own. The child finds it as USERMODE_INHERITED_HANDLE. Fails if it cannot be
  * passed on. At most 16 processes may be started and not yet waited for. */
+/* Kernel-only variant: the child's inherited handle is `src` in table `from`. */
+int64_t usermode_spawn_async_from(const char *path, int argc, const char *const *argv,
+                                  handle_table_t *from, handle_t src, uint32_t rights);
 int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv,
                              int envc, const char *const *envp,
                              uint32_t inherit, uint32_t rights);

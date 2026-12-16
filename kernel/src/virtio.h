@@ -17,6 +17,8 @@ typedef struct {
     uint32_t notify_mult;            /* bytes per queue in the notification area */
     volatile uint8_t *device;        /* device-specific configuration (may be NULL) */
     volatile uint8_t *bar_virt[6];   /* each BAR we mapped, by BAR index */
+    uint64_t bar_phys[6];            /* the physical base of each mapped BAR */
+    uint64_t common_phys;            /* physical address of the common configuration */
 } virtio_dev_t;
 
 typedef struct {

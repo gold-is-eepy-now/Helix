@@ -112,6 +112,12 @@ bool virtio_blk_init(void) {
     return true;
 }
 
+bool virtio_blk_common_phys(uint64_t *phys) {
+    if (g_blk == NULL || g_dev.common_phys == 0) return false;
+    *phys = g_dev.common_phys;
+    return true;
+}
+
 block_device_t *virtio_blk_device(void) {
     return g_blk;
 }

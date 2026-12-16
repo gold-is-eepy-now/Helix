@@ -44,6 +44,8 @@
 #include "net_http.h"
 #include "virtio_gpu.h"
 #include "virtio_blk.h"
+#include "device.h"
+#include "uhandle.h"
 #include "acpi.h"
 #include "pci.h"
 #include "intel_lpss_gspi.h"
@@ -1252,6 +1254,79 @@ static void cmd_disk(int argc, char **argv) {
         kprintf("%s: USB %s %s\n", d->dev->name, d->vendor, d->product);
         disk_report(d->dev, "", "", d->block_count, d->block_size);
     }
+}
+
+/* Start /bin/devtest with a device-region capability and wait for it. The kernel's own handle
+ * table is where the capability starts; the child gets `rights` on it (a subset). Returns the
+ * child's exit status, or -1 if it could not be started. */
+static int64_t devtest_run(object_t *region, uint32_t rights, const char *mode, const char *arg) {
+    /* A table of its own: the shared kernel table can be full, and the grant should not depend on
+     * what else the kernel is holding. */
+    static handle_table_t grant_table;
+    static bool grant_ready;
+    if (!grant_ready) { handle_table_init(&grant_table); grant_ready = true; }
+    handle_table_t *kt = &grant_table;
+    handle_t h = handle_create(kt, region, OBJECT_RIGHT_ALL);
+    if (h == 0) { kprintf("devtest: could not create the kernel-side handle\n"); return -1; }
+    const char *argv[4] = { "/bin/devtest", mode, arg, NULL };
+    int64_t pid = usermode_spawn_async_from("/bin/devtest", arg != NULL ? 3 : 2, argv, kt, h, rights);
+    int64_t status = -1;
+    kprintf("devtest: spawned %s pid=%lld\n", mode, (long long)pid);
+    if (pid > 0) status = usermode_wait((uint32_t)pid);
+    handle_close(kt, h);
+    return status;
+}
+
+/* devtest
+ * Device capabilities (docs/29-device-capabilities.md): hands a ring-3 process a capability for
+ * (a) the virtio-blk registers, read-only, (b) a RAM page, read-write, and (c) a RAM page,
+ * read-only. The process maps them with SYS_DEVICE_MAP and checks what its rights allow. */
+static void cmd_devtest(int argc, char **argv) {
+    (void)argc; (void)argv;
+    bool ok = true;
+
+    uint64_t common;
+    if (virtio_blk_common_phys(&common)) {
+        object_t *r = device_region_create(common & ~0xFFFull, 4096, true);
+        char off[16];
+        /* The kernel has no snprintf; write the in-page offset (< 4096) in decimal by hand. */
+        unsigned o = (unsigned)(common & 0xFFFull), n = 0;
+        char tmp[8];
+        do { tmp[n++] = (char)('0' + o % 10u); o /= 10u; } while (o != 0 && n < sizeof tmp);
+        for (unsigned i = 0; i < n; i++) off[i] = tmp[n - 1 - i];
+        off[n] = 0;
+        int64_t st = r != NULL ? devtest_run(r, OBJECT_RIGHT_READ, "mmio", off) : -1;
+        if (r != NULL) object_release(r);
+        kprintf("devtest: mmio run %s (exit %lld)\n", st == 0 ? "PASS" : "FAIL", (long long)st);
+        ok = ok && st == 0;
+    } else {
+        kprintf("devtest: no virtio-blk device, mmio run skipped\n");
+    }
+
+    uintptr_t frame = pmm_alloc_frame();
+    if (frame == 0) { kprintf("devtest: no memory\n"); return; }
+    uint64_t *ram = vmm_phys_to_virt(frame);
+    memset(ram, 0, 4096);
+    object_t *rw = device_region_create(frame, 4096, false);
+    int64_t st = rw != NULL ? devtest_run(rw, OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE, "ram", NULL) : -1;
+    if (rw != NULL) object_release(rw);
+    bool seen = ram[0] == 0xC0FFEE0011223344ULL && ram[511] == 0x1234567890ABCDEFULL;
+    kprintf("devtest: ram run %s (exit %lld), kernel sees the process's writes: %s\n",
+            st == 0 ? "PASS" : "FAIL", (long long)st, seen ? "yes" : "NO");
+    ok = ok && st == 0 && seen;
+
+    memset(ram, 0, 4096);
+    ram[0] = 0xABCDEF0102030405ULL;
+    object_t *ro = device_region_create(frame, 4096, false);
+    st = ro != NULL ? devtest_run(ro, OBJECT_RIGHT_READ, "ramro", NULL) : -1;
+    if (ro != NULL) object_release(ro);
+    bool untouched = ram[0] == 0xABCDEF0102030405ULL;
+    kprintf("devtest: ramro run %s (exit %lld), data untouched: %s\n",
+            st == 0 ? "PASS" : "FAIL", (long long)st, untouched ? "yes" : "NO");
+    ok = ok && st == 0 && untouched;
+
+    pmm_free_frame(frame);
+    kprintf("devtest: %s\n", ok ? "PASS" : "FAIL");
 }
 
 /* vblk | vblk selftest
@@ -2887,6 +2962,7 @@ const command_t helix_commands[] = {
     {"xhci", "xHCI (USB 3) controller discovery, read-only", cmd_xhci},
     {"disk", "list SATA disks on the AHCI controller and read sector 0", cmd_disk},
     {"vblk", "the virtio block device: size, or `vblk selftest`", cmd_vblk},
+    {"devtest", "give a ring-3 process device-region capabilities and check its rights", cmd_devtest},
     {"fat", "read a FAT32 volume on a block device: info, ls, cat, sum", cmd_fat},
     {"tcplisten", "accept one TCP connection on a port, answer one line, close", cmd_tcplisten},
     {"tcpsink", "accept one TCP connection and count the bytes it sends", cmd_tcpsink},
