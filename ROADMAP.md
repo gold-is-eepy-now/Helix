@@ -318,9 +318,12 @@ Deferred on purpose, not done:
   Cooperative only (ring 3 runs with interrupts masked, so processes switch at blocking
   syscalls, yield or exit); no preemption, no floating point, thread stacks and zombies are
   not reclaimed, at most 16 unwaited processes. QEMU/TCG only. See docs/28-processes.md.
-- ⛔ User-space driver services: not implemented. The process and handle-passing pieces now
-  exist; no driver has been moved to ring 3 and there is no way yet for ring 3 to reach device
-  registers or interrupts.
+- 🚧 User-space driver services: the *service shape* exists and is tested, the hardware access
+  does not. `/bin/blksvc` runs in ring 3, owns a 16-sector disk in its own address space and
+  serves read/write over a channel (`/bin/blksvctest` is the client). The disk is plain memory,
+  not a device, and a sector moves as 64 one-word messages because ring 3 has no shared memory.
+  No real driver (virtio-blk, UHCI, ...) runs in ring 3: that needs syscalls to map device
+  registers, allocate DMA memory and receive interrupts, all behind capabilities. Not started.
 - ✅ A real device driver: virtio-blk (`kernel/src/virtio_blk.c`, `docs/23-virtio-blk.md`)
   on the virtio 1.0 transport. It registers `vblk1` as a block device; the `fat` command
   reads a FAT32 volume on it, and `vblk selftest` writes, reads back and restores sectors.

@@ -19,6 +19,13 @@ The inherited handle needs the DUPLICATE right and `rights` must be a non-empty 
 rights held (`handle_transfer`). The child finds it at `HELIX_INHERITED_HANDLE` (0x10001).
 Negative control: removing both checks makes the conctest DUPLICATE and rights checks fail.
 
+## First service: /bin/blksvc
+A block service in ring 3 (`userspace/bin/blksvc.c`): its 16-sector disk lives only in its own
+address space and clients reach it through one channel handle, so the protocol is the whole
+interface. Channels carry one 64-bit word, so a 512-byte sector is 64 messages (slow, and a
+reason to add shared memory). It is memory, not hardware: no real driver is isolated yet.
+Negative control: a service that discards writes fails the read-back checks in `blksvctest`.
+
 ## Limits (honest list)
 - Cooperative: ring 3 runs with interrupts masked, so a process that never blocks starves the rest.
 - Async thread stacks (32 KiB) and `thread_t` are never reclaimed; unwaited zombies leak;
