@@ -571,11 +571,13 @@ static uint64_t handle_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, 
 
 /* SYS_DEVICE_MAP(handle, va, pages, writable): map the first `pages` pages of a device region into
  * the calling process at `va`. The handle must be an OBJECT_TYPE_DEVICE_REGION handle with READ;
- * `writable` additionally needs WRITE. `va` must be page aligned and the whole range must lie in
- * the device window and be unmapped, and the region must be at least `pages` long. The pages are
- * user, non-executable, and uncached for device registers. They belong to the device, not the
- * process, so process exit unmaps them without freeing the frames (vmm_destroy_as frees only
- * page-table frames). */
+ * `writable` additionally needs WRITE. `va` must be page aligned and the complete range must lie in
+ * the device window and be unmapped, and the region must be at least `pages` long. The range check
+ * uses subtraction after validating the start address: adding a user-controlled size to a high
+ * `va` could wrap back below the window limit and let vmm_map modify the upper-half kernel tables
+ * shared by every process. The pages are user, non-executable, and uncached for device registers.
+ * They belong to the device, not the process, so process exit unmaps them without freeing the
+ * frames (vmm_destroy_as frees only page-table frames). */
 #define DEVICE_VA_BASE   0x20000000ULL
 #define DEVICE_VA_LIMIT  0x30000000ULL
 #define DEVICE_MAP_MAX_PAGES 256u
@@ -586,7 +588,11 @@ static uint64_t handle_device_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_
     if (!usermode_is_active()) return UINT64_MAX;            /* a ring-3 call only */
     if (a1 > UINT32_MAX || a4 > 1) return UINT64_MAX;
     if ((a2 & 0xFFFu) != 0 || a3 == 0 || a3 > DEVICE_MAP_MAX_PAGES) return UINT64_MAX;
-    if (a2 < DEVICE_VA_BASE || a2 + a3 * 4096u > DEVICE_VA_LIMIT) return UINT64_MAX;
+    if (a2 < DEVICE_VA_BASE || a2 >= DEVICE_VA_LIMIT) return UINT64_MAX;
+    /* `a3` is capped above, so this product is bounded. Comparing it with the remaining window
+     * avoids the integer wrap that an endpoint expression (`a2 + map_bytes`) would permit. */
+    uint64_t map_bytes = a3 * 4096u;
+    if (map_bytes > DEVICE_VA_LIMIT - a2) return UINT64_MAX;
 
     uint32_t need = OBJECT_RIGHT_READ | (a4 ? OBJECT_RIGHT_WRITE : 0u);
     object_t *obj = handle_get(uhandle_table(), (handle_t)a1, need, OBJECT_TYPE_DEVICE_REGION);
@@ -598,7 +604,7 @@ static uint64_t handle_device_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_
     bool uncached;
     bool found = device_region_info(obj, &phys, &bytes, &uncached);
     object_release(obj);
-    if (!found || a3 * 4096u > bytes) return UINT64_MAX;
+    if (!found || map_bytes > bytes) return UINT64_MAX;
 
     for (uint64_t i = 0; i < a3; i++) {
         uint64_t cur_phys, cur_flags;

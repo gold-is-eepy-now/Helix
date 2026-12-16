@@ -762,6 +762,7 @@ def main():
             check("devtest[mmio]: mapping more pages than the region has is refused", "devtest[mmio] mapping more pages than the region has is refused: ok", timeout=90)
             check("devtest[mmio]: an unaligned address is refused", "devtest[mmio] an unaligned address is refused: ok", timeout=90)
             check("devtest[mmio]: an address outside the device window is refused", "devtest[mmio] an address outside the device window is refused: ok", timeout=90)
+            check("devtest[mmio]: a high address whose range would wrap is refused", "devtest[mmio] a high address whose range would wrap is refused: ok", timeout=90)
             check("devtest[mmio]: map the device registers read-only", "devtest[mmio] map the device registers read-only: ok", timeout=90)
             check("devtest[mmio]: mapping over an existing mapping is refused", "devtest[mmio] mapping over an existing mapping is refused: ok", timeout=90)
             check("devtest[mmio]: the device status register reads 0x0F (the kernel driver is running)", "devtest[mmio] the device status register reads 0x0F (the kernel driver is running): ok", timeout=90)

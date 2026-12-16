@@ -38,6 +38,10 @@ int main(int argc, char **argv)
         check(helix_device_map(region, page, 2, 0) == -1, "mapping more pages than the region has is refused");
         check(helix_device_map(region, page + 1, 1, 0) == -1, "an unaligned address is refused");
         check(helix_device_map(region, (void *)0x400000, 1, 0) == -1, "an address outside the device window is refused");
+        /* A page at the top of the canonical address space wraps its end to zero. The kernel must
+         * reject the start address before doing any page-table work in the shared upper half. */
+        check(helix_device_map(region, (void *)(uintptr_t)0xFFFFFFFFFFFFF000ULL, 1, 0) == -1,
+              "a high address whose range would wrap is refused");
         check(helix_device_map(region, page, 1, 0) == 0, "map the device registers read-only");
         check(helix_device_map(region, page, 1, 0) == -1, "mapping over an existing mapping is refused");
         volatile uint8_t *status = (volatile uint8_t *)(page + off + 0x14);

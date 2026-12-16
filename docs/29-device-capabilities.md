@@ -8,10 +8,12 @@ Status: first slice, tested under QEMU/TCG only (kernel shell `devtest`, run by 
   type, so a handle to any other device object is never read as a region.
 - **`SYS_DEVICE_MAP(handle, va, pages, writable)`** (44): maps the first `pages` pages of the region
   at `va` in the caller. Needs READ on the handle, and WRITE when `writable`. Refused for: an
-  unaligned `va`, a range outside the device window (0x20000000..0x30000000), more pages than the
-  region has, a range already mapped, a handle of another type, an unknown handle. Pages are user,
-  non-executable, and cache-disabled for registers. Frames belong to the device: process exit frees
-  page tables only, not the mapped frames.
+  unaligned `va`, a range outside the device window (0x20000000..0x30000000), a range whose
+  endpoint would overflow, more pages than the region has, a range already mapped, a handle of
+  another type, or an unknown handle. The kernel checks the start address and compares the mapping
+  length with the remaining window size, avoiding wraparound from a high user address into the
+  allowed range. Pages are user, non-executable, and cache-disabled for registers. Frames belong to
+  the device: process exit frees page tables only, not the mapped frames.
 - **`SYS_DEVICE_INFO(handle, out)`** (45): writes `{physical address, length}` of the region. Needs the
   INSPECT right, so a handle granted only READ/WRITE can map memory and never learns where it is.
   A driver needs the address to give a device. `devtest` checks it against the kernel's value on
@@ -32,6 +34,8 @@ The first real user of these calls is `/bin/vblkdrv` (docs/30-ring3-driver.md).
   device status register and see 0x0F, which is real device state (QEMU's model), while a writable
   mapping with that handle is refused.
 - A read-write handle on a RAM page lets the process write, and the kernel sees the data.
+- The MMIO case passes a high canonical address whose one-page endpoint would wrap to zero;
+  `SYS_DEVICE_MAP` refuses it before touching the shared kernel page tables.
 - It does not show that a driver can run in ring 3: there is no DMA memory, no interrupt delivery,
   no port I/O, and no IOMMU. A ring-3 driver that can program a DMA-capable device can make the
   device read or write any memory, so isolation against a hostile driver is NOT provided yet.
