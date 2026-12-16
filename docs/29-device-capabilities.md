@@ -12,6 +12,11 @@ Status: first slice, tested under QEMU/TCG only (kernel shell `devtest`, run by 
   region has, a range already mapped, a handle of another type, an unknown handle. Pages are user,
   non-executable, and cache-disabled for registers. Frames belong to the device: process exit frees
   page tables only, not the mapped frames.
+- **`SYS_DEVICE_INFO(handle, out)`** (45): writes `{physical address, length}` of the region. Needs the
+  INSPECT right, so a handle granted only READ/WRITE can map memory and never learns where it is.
+  A driver needs the address to give a device. `devtest` checks it against the kernel's value on
+  four physically contiguous pages (a DMA-style buffer) and that a handle without INSPECT, a bad
+  output pointer and a non-region handle are refused.
 - **Granting**: ring 3 cannot create a region or name a physical address. Kernel code creates one
   and hands a process its first handle with `usermode_spawn_async_from` (the handle comes from a
   kernel-side table, with a rights subset). `/bin/devtest` shows the three cases.

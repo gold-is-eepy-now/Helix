@@ -340,6 +340,11 @@ int helix_device_map(handle_t region, void *va, size_t pages, int writable)
     return r == 0 ? 0 : -1;
 }
 
+int helix_device_info(handle_t region, uint64_t out[2])
+{
+    return helix_syscall(SYS_DEVICE_INFO, region, (uint64_t)(uintptr_t)out, 0, 0, 0, 0, 0) == 0 ? 0 : -1;
+}
+
 int64_t helix_wait(int64_t pid)
 {
     return (int64_t)helix_syscall(SYS_WAIT, (uint64_t)pid, 0, 0, 0, 0, 0, 0);

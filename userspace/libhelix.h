@@ -95,6 +95,7 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_SPAWN              42   /* spawn(path, argv, envp, inherit, rights) -> pid */
 #define SYS_WAIT               43   /* wait(pid) -> exit status */
 #define SYS_DEVICE_MAP         44   /* device_map(handle, va, pages, writable) -> 0 or -1 */
+#define SYS_DEVICE_INFO        45   /* device_info(handle, out[2]) -> 0 or -1; needs INSPECT */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
 struct helix_stat {
@@ -224,6 +225,9 @@ int64_t helix_wait(int64_t pid);
 #define HELIX_DEVICE_WINDOW_BASE  0x20000000ULL
 #define HELIX_DEVICE_WINDOW_LIMIT 0x30000000ULL
 int helix_device_map(handle_t region, void *va, size_t pages, int writable);
+
+/* out[0] = physical address, out[1] = length in bytes. Needs the INSPECT right. 0 or -1. */
+int helix_device_info(handle_t region, uint64_t out[2]);
 void *helix_thread_create(void (*entry)(void));
 
 /* Channel IPC. */

@@ -62,6 +62,7 @@ static uint64_t handle_time(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, 
 static uint64_t handle_spawn(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_device_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_device_info(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_duplicate(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
@@ -105,6 +106,7 @@ void syscall_init(void) {
     syscall_table[SYSCALL_SPAWN]        = handle_spawn;
     syscall_table[SYSCALL_WAIT]         = handle_wait;
     syscall_table[SYSCALL_DEVICE_MAP]   = handle_device_map;
+    syscall_table[SYSCALL_DEVICE_INFO]  = handle_device_info;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -610,6 +612,27 @@ static uint64_t handle_device_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_
             return UINT64_MAX;
         }
     }
+    return 0;
+}
+
+/* SYS_DEVICE_INFO(handle, out): write {physical address, length in bytes} of a device region to
+ * the two uint64 at `out`. A driver needs the physical address to give a device (a DMA address),
+ * but a physical address is also what an attacker wants, so it takes the INSPECT right: a handle
+ * that was granted only READ/WRITE can map the memory and never learns where it is. */
+static uint64_t handle_device_info(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (!usermode_is_active() || a1 > UINT32_MAX) return UINT64_MAX;
+    if (!usermem_valid(a2, 2 * sizeof(uint64_t), true)) return UINT64_MAX;
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a1, OBJECT_RIGHT_INSPECT, OBJECT_TYPE_DEVICE_REGION);
+    if (obj == NULL) return UINT64_MAX;
+    uint64_t phys, bytes;
+    bool uncached;
+    bool found = device_region_info(obj, &phys, &bytes, &uncached);
+    object_release(obj);
+    if (!found) return UINT64_MAX;
+    uint64_t *out = (uint64_t *)(uintptr_t)a2;
+    out[0] = phys;
+    out[1] = bytes;
     return 0;
 }
 

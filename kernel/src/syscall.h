@@ -68,6 +68,7 @@ enum {
     SYSCALL_SPAWN,            /* spawn(path, argv, envp, inherit, rights) -> pid; the child runs concurrently */
     SYSCALL_WAIT,             /* wait(pid) -> the child's exit status; blocks until it exits */
     SYSCALL_DEVICE_MAP,       /* device_map(handle, va, pages, writable) -> 0 or -1; see docs/29 */
+    SYSCALL_DEVICE_INFO,      /* device_info(handle, out[2]) -> 0 or -1: out = {phys, bytes}; needs INSPECT */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */

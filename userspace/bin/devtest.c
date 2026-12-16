@@ -8,6 +8,8 @@
  *   ram         the handle is READ|WRITE on an ordinary RAM page; the process writes a pattern and
  *               the kernel reads it back after this process exits.
  *   ramro       the handle is READ-only on a RAM page; a writable mapping must be refused.
+ *   dma         READ|WRITE|INSPECT on 4 physically contiguous RAM pages (a DMA buffer): the process
+ *               learns the physical address with SYS_DEVICE_INFO, which must match the kernel's.
  * Every line carries the mode so the harness can tell the runs apart. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +51,23 @@ int main(int argc, char **argv)
         w[0] = 0xC0FFEE0011223344ULL;
         w[511] = 0x1234567890ABCDEFULL;
         check(w[0] == 0xC0FFEE0011223344ULL && w[511] == 0x1234567890ABCDEFULL, "the process reads back its own writes");
+        uint64_t info[2];
+        check(helix_device_info(region, info) == -1, "without INSPECT the process cannot learn the physical address");
+    } else if (strcmp(g_mode, "dma") == 0) {
+        /* argv[2] = the region's physical address as the kernel knows it, argv[3] = bytes. */
+        uint64_t want_phys = argc > 2 ? strtoul(argv[2], NULL, 0) : 1;
+        uint64_t want_bytes = argc > 3 ? strtoul(argv[3], NULL, 0) : 1;
+        uint64_t info[2] = {0, 0};
+        check(helix_device_info(region, info) == 0, "a handle with INSPECT reports the region");
+        check(info[0] == want_phys && info[1] == want_bytes, "the physical address and length match the kernel's");
+        check(helix_device_info(region, (uint64_t *)0x1000) == -1, "a bad output pointer is refused");
+        check(helix_device_info(helix_channel_create(), info) == -1, "a channel handle has no device info");
+        check(helix_device_map(region, page, (size_t)(want_bytes / 4096), 1) == 0, "map the whole contiguous DMA buffer writable");
+        volatile uint64_t *w = (volatile uint64_t *)page;
+        size_t last = (size_t)(want_bytes / 8) - 1;
+        w[0] = 0xD0D0D0D000000001ULL;
+        w[last] = 0xD0D0D0D000000002ULL;
+        check(w[0] == 0xD0D0D0D000000001ULL && w[last] == 0xD0D0D0D000000002ULL, "the process writes the first and the last page");
     } else if (strcmp(g_mode, "ramro") == 0) {
         check(helix_device_map(region, page, 1, 1) == -1, "a writable mapping of a read-only handle is refused");
         check(helix_device_map(region, page, 1, 0) == 0, "a read-only mapping is allowed");

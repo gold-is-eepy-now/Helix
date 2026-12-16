@@ -1259,7 +1259,17 @@ static void cmd_disk(int argc, char **argv) {
 /* Start /bin/devtest with a device-region capability and wait for it. The kernel's own handle
  * table is where the capability starts; the child gets `rights` on it (a subset). Returns the
  * child's exit status, or -1 if it could not be started. */
-static int64_t devtest_run(object_t *region, uint32_t rights, const char *mode, const char *arg) {
+/* Decimal text for a 64-bit value (the kernel has no snprintf). `buf` needs 21 bytes. */
+static void devtest_dec(char *buf, uint64_t v) {
+    char tmp[21];
+    unsigned n = 0;
+    do { tmp[n++] = (char)('0' + v % 10u); v /= 10u; } while (v != 0);
+    for (unsigned i = 0; i < n; i++) buf[i] = tmp[n - 1 - i];
+    buf[n] = 0;
+}
+
+static int64_t devtest_run(object_t *region, uint32_t rights, const char *mode, const char *arg,
+                           const char *arg2) {
     /* A table of its own: the shared kernel table can be full, and the grant should not depend on
      * what else the kernel is holding. */
     static handle_table_t grant_table;
@@ -1268,8 +1278,9 @@ static int64_t devtest_run(object_t *region, uint32_t rights, const char *mode, 
     handle_table_t *kt = &grant_table;
     handle_t h = handle_create(kt, region, OBJECT_RIGHT_ALL);
     if (h == 0) { kprintf("devtest: could not create the kernel-side handle\n"); return -1; }
-    const char *argv[4] = { "/bin/devtest", mode, arg, NULL };
-    int64_t pid = usermode_spawn_async_from("/bin/devtest", arg != NULL ? 3 : 2, argv, kt, h, rights);
+    const char *argv[5] = { "/bin/devtest", mode, arg, arg2, NULL };
+    int argc = arg2 != NULL ? 4 : (arg != NULL ? 3 : 2);
+    int64_t pid = usermode_spawn_async_from("/bin/devtest", argc, argv, kt, h, rights);
     int64_t status = -1;
     kprintf("devtest: spawned %s pid=%lld\n", mode, (long long)pid);
     if (pid > 0) status = usermode_wait((uint32_t)pid);
@@ -1295,7 +1306,7 @@ static void cmd_devtest(int argc, char **argv) {
         do { tmp[n++] = (char)('0' + o % 10u); o /= 10u; } while (o != 0 && n < sizeof tmp);
         for (unsigned i = 0; i < n; i++) off[i] = tmp[n - 1 - i];
         off[n] = 0;
-        int64_t st = r != NULL ? devtest_run(r, OBJECT_RIGHT_READ, "mmio", off) : -1;
+        int64_t st = r != NULL ? devtest_run(r, OBJECT_RIGHT_READ, "mmio", off, NULL) : -1;
         if (r != NULL) object_release(r);
         kprintf("devtest: mmio run %s (exit %lld)\n", st == 0 ? "PASS" : "FAIL", (long long)st);
         ok = ok && st == 0;
@@ -1308,7 +1319,7 @@ static void cmd_devtest(int argc, char **argv) {
     uint64_t *ram = vmm_phys_to_virt(frame);
     memset(ram, 0, 4096);
     object_t *rw = device_region_create(frame, 4096, false);
-    int64_t st = rw != NULL ? devtest_run(rw, OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE, "ram", NULL) : -1;
+    int64_t st = rw != NULL ? devtest_run(rw, OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE, "ram", NULL, NULL) : -1;
     if (rw != NULL) object_release(rw);
     bool seen = ram[0] == 0xC0FFEE0011223344ULL && ram[511] == 0x1234567890ABCDEFULL;
     kprintf("devtest: ram run %s (exit %lld), kernel sees the process's writes: %s\n",
@@ -1318,7 +1329,7 @@ static void cmd_devtest(int argc, char **argv) {
     memset(ram, 0, 4096);
     ram[0] = 0xABCDEF0102030405ULL;
     object_t *ro = device_region_create(frame, 4096, false);
-    st = ro != NULL ? devtest_run(ro, OBJECT_RIGHT_READ, "ramro", NULL) : -1;
+    st = ro != NULL ? devtest_run(ro, OBJECT_RIGHT_READ, "ramro", NULL, NULL) : -1;
     if (ro != NULL) object_release(ro);
     bool untouched = ram[0] == 0xABCDEF0102030405ULL;
     kprintf("devtest: ramro run %s (exit %lld), data untouched: %s\n",
@@ -1326,6 +1337,29 @@ static void cmd_devtest(int argc, char **argv) {
     ok = ok && st == 0 && untouched;
 
     pmm_free_frame(frame);
+
+    /* A DMA-style buffer: four physically contiguous pages, with INSPECT so the process may learn
+     * the physical address (the address a device would be given). */
+    uintptr_t dma = pmm_alloc_frames(4);
+    if (dma != 0) {
+        uint64_t *buf = vmm_phys_to_virt(dma);
+        memset(buf, 0, 4 * 4096);
+        object_t *d = device_region_create(dma, 4 * 4096, false);
+        char phys_s[21], bytes_s[21];
+        devtest_dec(phys_s, dma);
+        devtest_dec(bytes_s, 4 * 4096);
+        st = d != NULL ? devtest_run(d, OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_INSPECT,
+                                     "dma", phys_s, bytes_s) : -1;
+        if (d != NULL) object_release(d);
+        bool both = buf[0] == 0xD0D0D0D000000001ULL && buf[2047] == 0xD0D0D0D000000002ULL;
+        kprintf("devtest: dma run %s (exit %lld), kernel sees both ends of the buffer: %s\n",
+                st == 0 ? "PASS" : "FAIL", (long long)st, both ? "yes" : "NO");
+        ok = ok && st == 0 && both;
+        pmm_free_frames(dma, 4);
+    } else {
+        kprintf("devtest: no contiguous memory for the dma run\n");
+        ok = false;
+    }
     kprintf("devtest: %s\n", ok ? "PASS" : "FAIL");
 }
 

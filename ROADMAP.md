@@ -337,9 +337,10 @@ Deferred on purpose, not done:
   page read-only (it reads the device status 0x0F), a RAM page read-write and a RAM page
   read-only. The raw smoke-test syscalls (`SYS_ALLOC`/`FREE`/`MAP`/`UNMAP`/`THREAD_CREATE`/
   `THREAD_EXIT`) used to be callable from ring 3 with ambient authority and are now refused.
-  Still missing: DMA memory a device can address (and an IOMMU, which QEMU's q35 setup here does
-  not use, so a ring-3 driver that programs DMA could still point a device at any memory),
-  interrupt delivery to a process, port I/O, and a `Driver.Control`-style capability kind.
+  `SYS_DEVICE_INFO` (45) reports a region's physical address to a holder of INSPECT, and `devtest`
+  runs it on a 4-page contiguous buffer. Still missing: a way for a process to *request* DMA memory
+  (today the kernel allocates it and grants it), an IOMMU (this QEMU setup has none, so a ring-3
+  driver that programs DMA could still point a device at any memory), interrupt delivery to a process, port I/O, and a `Driver.Control`-style capability kind.
   See docs/29-device-capabilities.md.
 
 **M10 exit gate:** not passed. The framework, the ramdisk and a real device driver
