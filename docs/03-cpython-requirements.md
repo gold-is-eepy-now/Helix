@@ -28,8 +28,8 @@ passed that test.
 | CPython requirement | Helix state | Status | Remaining work |
 |---|---|---|---|
 | x86-64 C toolchain | Kernel and userspace build with the x86-64 ELF toolchain and GNU C11 mode. A CPython build has not been attempted. | Not investigated | Build a C11 hello-world using the intended user ABI, then configure CPython. |
-| Floating point | Helix ring-3 programs are built with `-mno-sse -mno-80387`; the kernel does not save FPU/SSE state across context switches. | Blocked | Add safe FPU/SSE state management and enable/test floating-point userspace code. CPython 3.15 requires IEEE 754 floating point and NaN support. |
-| C runtime and libc | A freestanding Helix libc subset implements allocation on `brk`, common strings, formatted and file I/O, environment handling, integer parsing, UTC time conversion, `setjmp`, and other utilities. `/bin/libctest` checks a subset under QEMU. | In development | Expand conforming C interfaces, error reporting, allocator capacity, floating-point support and math; evaluate a reusable libc before growing a Helix-only implementation further. |
+| Floating point | Ring-3 programs use baseline x87/SSE2. The kernel saves per-thread state with FXSAVE/FXRSTOR, including across blocking syscalls and nested `execve`; `/bin/fputest` checks register preservation under QEMU. AVX/XSAVE and a math library are not implemented. | In development | Test IEEE 754 arithmetic and NaN behavior under the Helix ABI, then add and test the math functions required by the selected CPython configuration. CPython 3.15 requires IEEE 754 floating point and NaN support. See [docs/31-fpu-state.md](31-fpu-state.md). |
+| C runtime and libc | A freestanding Helix libc subset implements allocation on `brk`, common strings, formatted and file I/O, environment handling, integer parsing, UTC time conversion, `setjmp`, and other utilities. `/bin/libctest` checks a subset under QEMU. | In development | Expand conforming C interfaces, error handling and allocator capacity; add math-library functionality and evaluate a reusable libc before growing a Helix-only implementation further. |
 | Process creation | Native `spawn` and `wait` run concurrent, isolated processes. `execve` is a Helix run-child-and-wait operation, not POSIX replace-current-image semantics. No `fork`, `pipe`, or signal interface. | In development | Add only the process and descriptor operations required by CPython and its tests; keep native `spawn` semantics intact. |
 | File descriptors and filesystem | Ring-3 programs have descriptor-based read/write/close/seek/open on the ext4 root. Path operations include stat, listdir, mkdir, unlink, rmdir and truncate. Some libc wrappers exist and are QEMU-tested. | In development | Implement and test POSIX-compatible descriptor behavior, `fstat`, directory iteration, path/cwd operations, permissions and required error semantics. |
 | Virtual memory | A process gets a static ELF image, stack, and a `brk` heap capped at 2 MiB. There is no POSIX `mmap`/`munmap`/`mprotect` API for applications. | Blocked | Design process-owned mappings with permissions and safe unmap/protect behavior; grow beyond the fixed heap limit. |
@@ -88,15 +88,18 @@ and working toward a prompt before filling out `os` behavior. These are
 bring-up techniques, not a claim that modern CPython has no POSIX needs.
 
 The current CPython 3.15 build documentation requires a C11 compiler,
-IEEE 754 floating point with NaN support, and thread support. This makes the
-floating-point and user-thread gaps explicit early gates. A native port need
+IEEE 754 floating point with NaN support, and thread support. Baseline
+x87/SSE2 execution and context preservation now exist, but arithmetic edge
+cases, NaN behavior and a math library still need tests; user-thread support
+also remains an early gate. A native port need
 not implement Linux syscall numbers: it needs a supported C runtime and the
 platform functions enabled in `pyconfig.h` and CPython's Unix modules.
 
 Recommended incremental gates:
 
-1. **Toolchain gate:** build and run a C11 user program with integer and
-   floating-point operations under the Helix ABI.
+1. **Toolchain gate:** build and run C11 user programs with floating-point
+   arithmetic and NaN edge cases under the Helix ABI. `/bin/fputest` currently
+   covers register preservation, not this complete gate.
 2. **Runtime gate:** extend and test allocation, strings, standard I/O,
    descriptor and errno behavior; define the minimum POSIX compatibility
    surface CPython's selected configuration needs.

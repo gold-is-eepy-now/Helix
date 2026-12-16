@@ -5,13 +5,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Scheduler state for one kernel thread. A context switch restores every
- * general-purpose register, then RFLAGS, then resumes at `rip` with `rsp` as
- * the thread's stack pointer — the same state `iretq` would restore, which
- * is what makes it safe to switch away from a thread preempted inside an
- * interrupt handler. RSP/RIP/RFLAGS are separate fields because a plain `ret`
- * can only resume at an address that happens to sit on the stack; that trick
- * broke whenever the saved rsp was not a return-address slot. */
+#include "fpu.h"
+
+/* Scheduler state for one kernel thread. The assembly context restores the
+ * general-purpose registers, RFLAGS and instruction/stack pointers. The
+ * separate FXSAVE image preserves x87/SSE registers across thread changes,
+ * including when ring-3 code blocks in a syscall. RSP/RIP/RFLAGS are separate
+ * fields because a plain `ret` cannot restore an arbitrary saved stack pointer. */
 typedef struct {
     uint64_t rax, rcx, rdx, rsi, rdi;
     uint64_t r8, r9, r10, r11, rbx, rbp;
@@ -20,7 +20,7 @@ typedef struct {
     uint64_t rip;     /* offset 128 */
     uint64_t rflags;  /* offset 136 */
     uint64_t cs;      /* offset 144 - code segment selector */
-    uint64_t ss;      /* offset 144 - data segment selector */
+    uint64_t ss;      /* offset 152 - data segment selector */
 } thread_context_t;
 
 typedef enum {
@@ -45,7 +45,8 @@ typedef struct thread thread_t;
 thread_t *thread_create(void (*entry)(void));
 
 /* Same, with a kernel stack of `stack_bytes` (rounded up to whole pages). Stacks come from a
- * bump region and are never reused yet, so a finished thread's stack is lost. */
+ * bump region and are never reused yet, so a finished thread's stack is lost. Every new thread
+ * also receives a clean x87/SSE state image for later scheduler switches. */
 thread_t *thread_create_sized(void (*entry)(void), uint32_t stack_bytes);
 
 /* One opaque pointer per thread. A ring-3 process thread keeps its process here. */

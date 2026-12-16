@@ -83,7 +83,7 @@ USER_SH_ELF   := $(USER_BLOB_DIR)/sh.elf
 USER_INIT_ELF := $(USER_BLOB_DIR)/init.elf
 # Every userspace/bin/<name>.c becomes /bin/<name>. Add the name here and the .c
 # file there: the rule, the embedded blob and the program table follow from it.
-USER_BIN_NAMES := args env echo true false cat ls mkdir rmdir rm touch cp find edit ping nslookup chantest libctest conctest conchild blksvc blksvctest devtest vblkdrv
+USER_BIN_NAMES := args env echo true false cat ls mkdir rmdir rm touch cp find edit ping nslookup chantest libctest conctest conchild blksvc blksvctest devtest vblkdrv fputest
 USER_BIN_ELFS  := $(foreach n,$(USER_BIN_NAMES),$(USER_BLOB_DIR)/$(n).elf)
 USER_ELFS      := $(USER_SH_ELF) $(USER_INIT_ELF) $(USER_BIN_ELFS)
 USER_BLOB_S   := $(USER_BLOB_DIR)/user_blob.S
@@ -96,7 +96,7 @@ USER_RT_HDRS := $(USER_DIR)/libhelix.h $(wildcard $(USER_DIR)/include/*.h)
 USER_CFLAGS := -std=gnu11 -O2 -m64 -march=x86-64 -mcmodel=small \
                -ffreestanding -fno-builtin -fno-stack-protector -U_FORTIFY_SOURCE \
                -fno-pic -fno-pie -fno-common -fno-asynchronous-unwind-tables \
-               -fno-unwind-tables -mno-red-zone -mgeneral-regs-only -mno-sse -mno-mmx -mno-80387 \
+               -fno-unwind-tables -mno-red-zone \
                -Wall -Wextra -I$(USER_DIR) -I$(USER_DIR)/include
 USER_LDFLAGS := -nostdlib -static -no-pie \
                 -Wl,-Ttext-segment=0x400000 -Wl,-z,max-page-size=0x1000 \

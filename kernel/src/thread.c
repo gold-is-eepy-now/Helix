@@ -68,6 +68,7 @@ struct thread {
     uint64_t ticks;
     uint64_t wake_at;   /* deadline in ticks for a timed wait; THREAD_NO_DEADLINE otherwise */
     bool timed_out;     /* set by thread_tick when wake_at passed */
+    arch_fpu_state_t fpu_state; /* x87/SSE image; FXSAVE requires 16-byte alignment */
     void *user_data;    /* a ring-3 process thread keeps its process here */
 };
 
@@ -114,6 +115,9 @@ static void wait_for_wakeup(thread_t *cur) {
             next->state = THREAD_RUNNING;
             g_current = next;
             if (g_switch_hook != NULL) g_switch_hook(cur, next);
+            /* Save the blocked thread's live user or kernel FPU state only after
+             * the process hook has finished changing address spaces and tables. */
+            arch_fpu_switch(&cur->fpu_state, &next->fpu_state);
             /* Park here; the thread that switches back to us marks us RUNNING. */
             thread_switch_to(&cur->ctx, &next->ctx);
             return;
@@ -137,6 +141,7 @@ void thread_init(void) {
     boot->next = NULL;
     boot->wake_at = THREAD_NO_DEADLINE;
     boot->timed_out = false;
+    arch_fpu_state_init(&boot->fpu_state);
     g_run_queue = boot;
     g_current = boot;
     /* Only rip/rsp/rflags matter until the boot thread first yields, and
@@ -166,6 +171,7 @@ thread_t *thread_create_sized(void (*entry)(void), uint32_t stack_bytes) {
     t->ticks = 0;
     t->wake_at = THREAD_NO_DEADLINE;
     t->timed_out = false;
+    arch_fpu_state_init(&t->fpu_state);
     t->next = g_run_queue;
     g_run_queue = t;
 
@@ -209,6 +215,7 @@ void thread_yield(void) {
     next->state = THREAD_RUNNING;
     g_current = next; /* the switch never returns here; record who now runs */
     if (g_switch_hook != NULL) g_switch_hook(cur, next);
+    arch_fpu_switch(&cur->fpu_state, &next->fpu_state);
     /* Saves cur's callee-saved registers and this call's resume rip/rsp/
      * rflags into cur->ctx, then loads next's context and jumps into it.
      * When this thread is scheduled again, control returns here and the
@@ -278,7 +285,10 @@ void thread_tick(void) {
     next->state = THREAD_RUNNING;
     g_current = next;
     if (g_switch_hook != NULL) g_switch_hook(cur, next);
-    /* Load-only: the ISR saved cur's context above, so just resume next. */
+    /* The interrupt frame saved the integer context above. Preserve the
+     * interrupted thread's FPU image too before restoring the new thread. */
+    arch_fpu_switch(&cur->fpu_state, &next->fpu_state);
+    /* Load-only: the ISR saved cur's integer context above, so just resume next. */
     thread_switch_load(&next->ctx);
 }
 

@@ -56,6 +56,8 @@ extern const uint8_t user_blob_devtest_start[];
 extern const uint8_t user_blob_devtest_end[];
 extern const uint8_t user_blob_vblkdrv_start[];
 extern const uint8_t user_blob_vblkdrv_end[];
+extern const uint8_t user_blob_fputest_start[];
+extern const uint8_t user_blob_fputest_end[];
 
 static const userprog_t g_progs[] = {
     { "sh",   "/bin/sh",   user_blob_sh_start,   user_blob_sh_end },
@@ -84,6 +86,7 @@ static const userprog_t g_progs[] = {
     { "blksvctest", "/bin/blksvctest", user_blob_blksvctest_start, user_blob_blksvctest_end },
     { "devtest", "/bin/devtest", user_blob_devtest_start, user_blob_devtest_end },
     { "vblkdrv", "/bin/vblkdrv", user_blob_vblkdrv_start, user_blob_vblkdrv_end },
+    { "fputest", "/bin/fputest", user_blob_fputest_start, user_blob_fputest_end },
 };
 
 #define PROG_COUNT (sizeof(g_progs) / sizeof(g_progs[0]))

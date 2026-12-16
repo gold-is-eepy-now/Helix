@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "console.h"
+#include "fpu.h"
 #include "gdt.h"
 #include "heap.h"
 #include "kstring.h"
@@ -537,8 +538,16 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
     handle_table_t caller_handles;
     uhandle_save(&caller_handles);
 
+    /* Synchronous exec runs on the caller's kernel thread. Save its current
+     * x87/SSE registers separately because a child may block and use that
+     * thread's scheduler FPU slot. The child starts with clean architectural
+     * defaults; the caller image is restored after the child exits. */
+    arch_fpu_state_t caller_fpu;
+    arch_fpu_save(&caller_fpu);
+
     proc_load(p);                    /* the child's address space, env, empty tables */
     thread_set_user_data(self, p);   /* from here a thread switch saves and restores the child */
+    arch_fpu_reset();
     g_spawn_depth++;
     int64_t status = (int64_t)usermode_run(p->entry, p->sp, p->save,
                                            gdt_user_code_selector(),
@@ -562,6 +571,7 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
     g_save = caller_save;
     g_active = caller_active;
     gdt_set_rsp0(caller_rsp0);
+    arch_fpu_restore(&caller_fpu);
     return status;
 }
 

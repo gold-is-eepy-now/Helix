@@ -296,8 +296,10 @@ checked, so it is restated here as criteria. All hold:
 4. User pointers are validated, and a process cannot forge a handle (`chantest`).
 
 Deferred on purpose, not done:
-- **Floating point and `<math.h>`.** User code is built with `-mno-sse -mno-80387`, and
-  the kernel does not save FPU/SSE state on a context switch. Needs that first.
+- **`<math.h>` and extended FPU state.** Baseline x87/SSE2 is enabled for
+  userspace and saved per kernel thread with FXSAVE/FXRSTOR; `/bin/fputest`
+  checks blocking-syscall and nested-exec preservation under QEMU. AVX/XSAVE,
+  a math library, and real-hardware validation remain outstanding.
 - **Concurrent ring-3 processes.** Moved to M10 and done there (see M10, docs/28-processes.md).
 - **`fork`.** A design choice: Helix starts programs with spawn, not fork.
 - Time zones (`localtime`, `strftime`), `clock_gettime`, and stdio buffering
@@ -316,8 +318,10 @@ Deferred on purpose, not done:
   child with a rights subset, and `handle_transfer` requires the DUPLICATE right.
   `/bin/conctest` runs two children that exchange values with the parent over channels.
   Cooperative only (ring 3 runs with interrupts masked, so processes switch at blocking
-  syscalls, yield or exit); no preemption, no floating point, thread stacks and zombies are
-  not reclaimed, at most 16 unwaited processes. QEMU/TCG only. See docs/28-processes.md.
+  syscalls, yield or exit); no user-mode preemption, baseline x87/SSE2 state is preserved
+  per kernel thread, AVX/XSAVE is not enabled, thread stacks and zombies are not reclaimed,
+  and at most 16 processes may be unwaited. QEMU/TCG only. See docs/28-processes.md and
+  docs/31-fpu-state.md.
 - 🚧 User-space driver services: the *service shape* exists and is tested, the hardware access
   does not. `/bin/blksvc` runs in ring 3, owns a 16-sector disk in its own address space and
   serves read/write over a channel (`/bin/blksvctest` is the client). The disk is plain memory,

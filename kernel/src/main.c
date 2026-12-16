@@ -14,6 +14,7 @@
 #include <limine.h>
 
 #include "console.h"
+#include "fpu.h"
 #include "linux_compat.h"
 #include "usermode.h"
 #include "userbin.h"
@@ -189,6 +190,7 @@ static void kernel_main_continue(void) {
     console_write("[helix] vmm:     page tables active\n");
     console_write("[helix] stack:   guarded, NX, 32 KiB\n");
     kprintf("[helix] timer:   PIT %u Hz, interrupts on\n", pit_hz());
+    console_write("[helix] fpu:     x87/SSE2 state switching enabled (FXSAVE)\n");
     console_write("[helix] clock:   ");
     console_write(time_available() ? "TSC calibrated\n" : "unavailable\n");
     console_write("[helix] date:    ");
@@ -449,6 +451,11 @@ void kmain(void) {
     }
 
     gdt_init();
+    /* User ELF code may use baseline x86-64 floating point. Enable the
+     * architectural save/restore instructions before creating any user task. */
+    if (!arch_fpu_init()) {
+        panic("x86-64 FPU, FXSAVE, and SSE2 support is required");
+    }
 
     idt_init();
     if (!kernel_stack_init(hhdm_offset)) {

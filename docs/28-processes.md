@@ -30,4 +30,10 @@ Negative control: a service that discards writes fails the read-back checks in `
 - Cooperative: ring 3 runs with interrupts masked, so a process that never blocks starves the rest.
 - Async thread stacks (32 KiB) and `thread_t` are never reclaimed; unwaited zombies leak;
   at most 16 unwaited processes.
-- No floating point in ring 3; no shared memory; no process kill.
+- Baseline x87/SSE2 state is saved per kernel thread with FXSAVE/FXRSTOR; AVX/XSAVE is not
+  enabled, there is no `<math.h>` implementation yet, and this has only been tested in QEMU.
+- No shared memory or process kill. Synchronous `execve` uses its caller's kernel thread and
+  explicitly saves/resets/restores the caller's FPU image around the nested child.
+
+See [docs/31-fpu-state.md](31-fpu-state.md) for the FPU/SSE state format, switch path, and
+`/bin/fputest` coverage.

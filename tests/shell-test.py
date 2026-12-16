@@ -309,6 +309,8 @@ def main():
         # --- boot banner ---
         check("boot banner: HELIX OS", "HELIX OS")
         check("boot banner: Boot successful.", "Boot successful.")
+        check("x86-64 FPU/SSE context support is enabled",
+              "[helix] fpu:     x87/SSE2 state switching enabled (FXSAVE)")
         check("linux compat self-test passed at boot", "[compat] self-test passed")
         # A graphical boot goes to the sign-in screen (PID 1 is not started then).
         # Ctrl+T, which is 0x14 on serial, opens the TUI shell from there.
@@ -485,6 +487,12 @@ def main():
         check("libctest: longjmp returns a value", "longjmp returns the given value from a nested call to setjmp: ok")
         check("libctest: longjmp 0 becomes 1", "longjmp with 0 makes setjmp return 1: ok")
         check("libctest reaches its passing result", "libctest: PASS")
+        # FXSAVE/FXRSTOR: preserve the caller's x87/SSE state over a blocking
+        # syscall scheduler switch and over synchronous exec on the same thread.
+        ser.send("fputest\n")
+        check("FPU state survives a blocking syscall", "fputest: x87/SSE survives a blocking syscall: ok")
+        check("nested exec restores its caller's FPU state", "fputest: nested exec restores the caller state: ok")
+        check("fputest reaches its passing result", "fputest: PASS")
         # M10: ring-3 processes running concurrently (userspace/bin/conctest.c and conchild.c).
         ser.send("conctest\n")
         check("conctest: two children spawn with distinct pids", "spawn two children with distinct pids: ok", timeout=60)
