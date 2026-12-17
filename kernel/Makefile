@@ -83,7 +83,7 @@ USER_SH_ELF   := $(USER_BLOB_DIR)/sh.elf
 USER_INIT_ELF := $(USER_BLOB_DIR)/init.elf
 # Every userspace/bin/<name>.c becomes /bin/<name>. Add the name here and the .c
 # file there: the rule, the embedded blob and the program table follow from it.
-USER_BIN_NAMES := args env echo true false cat ls mkdir rmdir rm touch cp find edit ping nslookup chantest libctest conctest conchild blksvc blksvctest devtest vblkdrv fputest
+USER_BIN_NAMES := args env echo true false cat ls mkdir rmdir rm touch cp find edit ping nslookup chantest libctest conctest conchild blksvc blksvctest devtest vblkdrv fputest mathtest
 USER_BIN_ELFS  := $(foreach n,$(USER_BIN_NAMES),$(USER_BLOB_DIR)/$(n).elf)
 USER_ELFS      := $(USER_SH_ELF) $(USER_INIT_ELF) $(USER_BIN_ELFS)
 USER_BLOB_S   := $(USER_BLOB_DIR)/user_blob.S
@@ -98,6 +98,18 @@ USER_CFLAGS := -std=gnu11 -O2 -m64 -march=x86-64 -mcmodel=small \
                -fno-pic -fno-pie -fno-common -fno-asynchronous-unwind-tables \
                -fno-unwind-tables -mno-red-zone \
                -Wall -Wextra -I$(USER_DIR) -I$(USER_DIR)/include
+# The math library: openlibm's double-precision sources (third-party/openlibm) plus Helix's own
+# sqrt, built once into libm.a and linked only into the programs named in USER_MATH_BINS.
+USER_MATH_DIR   := ../third-party/openlibm
+USER_MATH_NAMES := $(notdir $(wildcard $(USER_MATH_DIR)/src/*.c))
+USER_MATH_SRCS  := $(addprefix $(USER_MATH_DIR)/src/,$(USER_MATH_NAMES)) \
+                   $(USER_MATH_DIR)/amd64/fenv.c $(USER_DIR)/libm/sqrt.c $(USER_DIR)/libm/cparts.c
+USER_MATH_OBJS  := $(patsubst ../%.c,$(USER_BLOB_DIR)/libm/%.o,$(USER_MATH_SRCS))
+USER_LIBM       := $(USER_BLOB_DIR)/libm.a
+USER_MATH_BINS  := mathtest
+# -w: the vendored code is built as shipped; its warnings are not ours to fix here.
+USER_MATH_CFLAGS := $(USER_CFLAGS) -w -fno-strict-aliasing -fno-math-errno -D__BSD_VISIBLE=1 \
+                    -I$(USER_MATH_DIR)/include -I$(USER_MATH_DIR)/src -I$(USER_MATH_DIR)/amd64
 USER_LDFLAGS := -nostdlib -static -no-pie \
                 -Wl,-Ttext-segment=0x400000 -Wl,-z,max-page-size=0x1000 \
                 -Wl,-z,separate-code -Wl,-z,noexecstack -Wl,--build-id=none
@@ -168,12 +180,22 @@ $(USER_INIT_ELF): $(USER_RT_HDRS) $(USER_RT_SRCS) $(USER_DIR)/init.c
 	@echo "[user] built $@"
 
 define USER_BIN_RULE
-$$(USER_BLOB_DIR)/$(1).elf: $$(USER_RT_HDRS) $$(USER_RT_SRCS) $$(USER_DIR)/bin/$(1).c
+$$(USER_BLOB_DIR)/$(1).elf: $$(USER_RT_HDRS) $$(USER_RT_SRCS) $$(USER_DIR)/bin/$(1).c $$(if $$(filter $(1),$$(USER_MATH_BINS)),$$(USER_LIBM))
 	@mkdir -p $$(dir $$@)
-	$$(CC) $$(USER_CFLAGS) $$(USER_LDFLAGS) -o $$@ $$(USER_RT_SRCS) $$(USER_DIR)/bin/$(1).c
+	$$(CC) $$(USER_CFLAGS) $$(if $$(filter $(1),$$(USER_MATH_BINS)),-I$$(USER_MATH_DIR)/include) $$(USER_LDFLAGS) -o $$@ $$(USER_RT_SRCS) $$(USER_DIR)/bin/$(1).c $$(if $$(filter $(1),$$(USER_MATH_BINS)),$$(USER_LIBM))
 	@echo "[user] built $$@"
 endef
 $(foreach n,$(USER_BIN_NAMES),$(eval $(call USER_BIN_RULE,$(n))))
+
+$(USER_BLOB_DIR)/libm/%.o: ../%.c $(wildcard $(USER_MATH_DIR)/src/*.h $(USER_MATH_DIR)/include/*.h)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_MATH_CFLAGS) -c -o $@ $<
+
+$(USER_LIBM): $(USER_MATH_OBJS)
+	@mkdir -p $(dir $@)
+	@rm -f $@
+	ar rcs $@ $^
+	@echo "[user] built $@"
 
 $(USER_BLOB_S): $(USER_ELFS)
 	@mkdir -p $(dir $@)

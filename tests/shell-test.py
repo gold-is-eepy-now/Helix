@@ -493,6 +493,11 @@ def main():
         check("FPU state survives a blocking syscall", "fputest: x87/SSE survives a blocking syscall: ok")
         check("nested exec restores its caller's FPU state", "fputest: nested exec restores the caller state: ok")
         check("fputest reaches its passing result", "fputest: PASS")
+        # libm: vendored openlibm against host reference values (userspace/bin/mathtest.c).
+        ser.send("mathtest\n")
+        for fn in ("sqrt", "ceil", "trunc", "sin", "exp", "log", "pow", "atan2", "fmod", "misc"):
+            check("mathtest: %s" % fn, "mathtest %s: ok" % fn, timeout=60)
+        check("mathtest reaches its passing result", "mathtest: PASS (", timeout=60)
         # M10: ring-3 processes running concurrently (userspace/bin/conctest.c and conchild.c).
         ser.send("conctest\n")
         check("conctest: two children spawn with distinct pids", "spawn two children with distinct pids: ok", timeout=60)
