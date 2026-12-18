@@ -96,6 +96,7 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_WAIT               43   /* wait(pid) -> exit status */
 #define SYS_DEVICE_MAP         44   /* device_map(handle, va, pages, writable) -> 0 or -1 */
 #define SYS_DEVICE_INFO        45   /* device_info(handle, out[2]) -> 0 or -1; needs INSPECT */
+#define SYS_SHM_CREATE         46   /* shm_create(pages) -> handle, or -1 */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
 struct helix_stat {
@@ -228,6 +229,12 @@ int helix_device_map(handle_t region, void *va, size_t pages, int writable);
 
 /* out[0] = physical address, out[1] = length in bytes. Needs the INSPECT right. 0 or -1. */
 int helix_device_info(handle_t region, uint64_t out[2]);
+
+/* Allocate `pages` (1..256) of zeroed shared memory; returns a handle with READ, WRITE, DUPLICATE
+ * and INSPECT, or (handle_t)-1. Map it with helix_device_map; pass it to a child with
+ * helix_spawn_async (give the child only the rights it needs). The memory is freed when the last
+ * handle to it is closed and every process that mapped it has exited. */
+handle_t helix_shm_create(size_t pages);
 void *helix_thread_create(void (*entry)(void));
 
 /* Channel IPC. */

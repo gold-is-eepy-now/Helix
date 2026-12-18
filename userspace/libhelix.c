@@ -345,6 +345,11 @@ int helix_device_info(handle_t region, uint64_t out[2])
     return helix_syscall(SYS_DEVICE_INFO, region, (uint64_t)(uintptr_t)out, 0, 0, 0, 0, 0) == 0 ? 0 : -1;
 }
 
+handle_t helix_shm_create(size_t pages)
+{
+    return (handle_t)helix_syscall(SYS_SHM_CREATE, pages, 0, 0, 0, 0, 0, 0);
+}
+
 int64_t helix_wait(int64_t pid)
 {
     return (int64_t)helix_syscall(SYS_WAIT, (uint64_t)pid, 0, 0, 0, 0, 0, 0);

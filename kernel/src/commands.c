@@ -1257,6 +1257,14 @@ static void cmd_disk(int argc, char **argv) {
     }
 }
 
+/* shm: report pages held by live shared-memory regions (SYS_SHM_CREATE, docs/33). The harness
+ * runs it before and after /bin/shmtest to check the memory is freed. */
+static void cmd_shm(int argc, char **argv) {
+    /* The frame count is the allocator's own, so it also shows a region whose frames were never freed. */
+    kprintf("shm[%s]: %llu pages in use, %llu frames allocated\n", argc > 1 ? argv[1] : "",
+            (unsigned long long)device_shm_pages_in_use(), (unsigned long long)pmm_allocated_frames());
+}
+
 /* Start /bin/devtest with a device-region capability and wait for it. The kernel's own handle
  * table is where the capability starts; the child gets `rights` on it (a subset). Returns the
  * child's exit status, or -1 if it could not be started. */
@@ -3049,6 +3057,7 @@ const command_t helix_commands[] = {
     {"disk", "list SATA disks on the AHCI controller and read sector 0", cmd_disk},
     {"vblk", "the virtio block device: size, or `vblk selftest`", cmd_vblk},
     {"rdrv", "run the virtio-blk driver in ring 3 on the second virtio disk", cmd_rdrv},
+    {"shm", "show pages held by shared-memory regions: shm [label]", cmd_shm},
     {"devtest", "give a ring-3 process device-region capabilities and check its rights", cmd_devtest},
     {"fat", "read a FAT32 volume on a block device: info, ls, cat, sum", cmd_fat},
     {"tcplisten", "accept one TCP connection on a port, answer one line, close", cmd_tcplisten},

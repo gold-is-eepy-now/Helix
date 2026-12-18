@@ -69,6 +69,7 @@ enum {
     SYSCALL_WAIT,             /* wait(pid) -> the child's exit status; blocks until it exits */
     SYSCALL_DEVICE_MAP,       /* device_map(handle, va, pages, writable) -> 0 or -1; see docs/29 */
     SYSCALL_DEVICE_INFO,      /* device_info(handle, out[2]) -> 0 or -1: out = {phys, bytes}; needs INSPECT */
+    SYSCALL_SHM_CREATE,       /* shm_create(pages) -> handle (READ|WRITE|DUPLICATE|INSPECT), or -1; see docs/33 */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */

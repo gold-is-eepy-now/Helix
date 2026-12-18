@@ -21,4 +21,14 @@ object_t *device_region_create(uint64_t phys, uint64_t bytes, bool uncached);
 /* Where a device-region object points; false if `object` is not one. */
 bool device_region_info(object_t *object, uint64_t *phys, uint64_t *bytes, bool *uncached);
 
+/* Shared memory: a region whose frames the kernel allocates (zeroed, physically contiguous) and
+ * frees when the last reference to the object goes away. `pages` is 1..DEVICE_SHM_MAX_PAGES. Returns
+ * an owned reference, or NULL (bad size, over the global cap, or out of memory). */
+#define DEVICE_SHM_MAX_PAGES        256u
+#define DEVICE_SHM_TOTAL_MAX_PAGES  4096u   /* 16 MiB across all live shared regions */
+object_t *device_shm_create(uint32_t pages);
+
+/* Pages currently held by live shared regions (the kernel shell's `shm` command prints this). */
+uint64_t device_shm_pages_in_use(void);
+
 #endif /* HELIX_DEVICE_H */

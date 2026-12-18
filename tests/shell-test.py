@@ -769,6 +769,32 @@ def main():
             check("fat reads the virtio disk's volume label", "label VIRTIOFAT", timeout=60)
             ser.send("fat vblk1 sum /big.bin\n")
             check("fat sum over virtio-blk matches the host", f"fat: /big.bin 100000 bytes, sum {vblk_sum}", timeout=120)
+            # M10: user-created shared memory (docs/33). The kernel's page count must return to 0.
+            ser.send("shm before\n")
+            check("shm: no shared pages before shmtest", "shm[before]: 0 pages in use")
+            ser.send("exec /bin/shmtest\n")
+            for label in ("a new region reads as zeros", "a write through one mapping shows in the other",
+                          "the child saw the parent's data in both pages", "the parent sees what the child wrote",
+                          "a READ-only child cannot map writable but can read",
+                          "a child without INSPECT cannot learn the physical address",
+                          "shared memory without DUPLICATE cannot be passed to a child",
+                          "the mapping still works after the last handle is closed"):
+                check("shmtest: %s" % label, "shmtest %s: ok" % label, timeout=90)
+            check("shmtest reaches its passing result", "shmtest: PASS", timeout=90)
+            ser.send("shm after\n")
+            check("shm: shared pages freed after shmtest exits", "shm[after]: 0 pages in use")
+            # Leak check: a child costs an unreclaimed kernel stack (docs/28), so the leak runs have no
+            # children. If the allocator's frame count is the same after two runs, 16 shared pages
+            # per run went back to it.
+            ser.send("exec /bin/shmtest solo\n")
+            ser.send("shm solo1\n")
+            ser.send("exec /bin/shmtest solo\n")
+            ser.send("shm solo2\n")
+            m1 = ser.read_regex(r"shm\[solo1\]: 0 pages in use, (\d+) frames allocated", timeout=60)
+            m2 = ser.read_regex(r"shm\[solo2\]: 0 pages in use, (\d+) frames allocated", timeout=60)
+            print("[shell-test] shm frames after solo run 1: %s, run 2: %s" % (m1 and m1.group(1), m2 and m2.group(1)))
+            check_true("shm: a repeat run leaves the allocator's frame count unchanged",
+                       m1 is not None and m2 is not None and m1.group(1) == m2.group(1))
             # M10: device capabilities. A ring-3 process is handed a device-region capability.
             ser.send("devtest\n")
             check("devtest[mmio]: a writable mapping needs WRITE, which this handle lacks", "devtest[mmio] a writable mapping needs WRITE, which this handle lacks: ok", timeout=90)

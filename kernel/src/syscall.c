@@ -62,6 +62,7 @@ static uint64_t handle_time(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, 
 static uint64_t handle_spawn(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_device_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_shm_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_device_info(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_handle_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
@@ -107,6 +108,7 @@ void syscall_init(void) {
     syscall_table[SYSCALL_WAIT]         = handle_wait;
     syscall_table[SYSCALL_DEVICE_MAP]   = handle_device_map;
     syscall_table[SYSCALL_DEVICE_INFO]  = handle_device_info;
+    syscall_table[SYSCALL_SHM_CREATE]   = handle_shm_create;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -603,8 +605,11 @@ static uint64_t handle_device_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_
     uint64_t phys, bytes;
     bool uncached;
     bool found = device_region_info(obj, &phys, &bytes, &uncached);
+    /* A mapping outlives the handle table entry's usefulness: have the process keep the region
+     * alive until it exits, so shared memory is never freed under a live mapping. */
+    bool held = found && usermode_hold_object(obj);
     object_release(obj);
-    if (!found || map_bytes > bytes) return UINT64_MAX;
+    if (!found || !held || map_bytes > bytes) return UINT64_MAX;
 
     for (uint64_t i = 0; i < a3; i++) {
         uint64_t cur_phys, cur_flags;
@@ -619,6 +624,21 @@ static uint64_t handle_device_map(uint64_t a1, uint64_t a2, uint64_t a3, uint64_
         }
     }
     return 0;
+}
+
+/* SYS_SHM_CREATE(pages): allocate zeroed shared memory and return a handle to it. The caller can
+ * map it (SYS_DEVICE_MAP), duplicate it with fewer rights and pass it to a child at spawn. It
+ * holds INSPECT so a driver that owns a DMA buffer can learn its physical address; the spawn
+ * rights argument can take that away from a child. */
+static uint64_t handle_shm_create(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (!usermode_is_active() || a1 == 0 || a1 > DEVICE_SHM_MAX_PAGES) return UINT64_MAX;
+    object_t *obj = device_shm_create((uint32_t)a1);
+    if (obj == NULL) return UINT64_MAX;
+    handle_t h = handle_create(uhandle_table(), obj,
+                               OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_DUPLICATE | OBJECT_RIGHT_INSPECT);
+    object_release(obj);               /* the handle table holds its own reference now */
+    return h == 0 ? UINT64_MAX : h;
 }
 
 /* SYS_DEVICE_INFO(handle, out): write {physical address, length in bytes} of a device region to

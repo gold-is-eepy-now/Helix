@@ -75,6 +75,10 @@ void usermode_env_reset(void);
  * process is running. */
 uint64_t usermode_brk(uint64_t want);
 
+/* Make the running process keep `object` alive until it exits (used when it maps shared memory).
+ * False if no process is running or it already holds the maximum number of regions. */
+bool usermode_hold_object(object_t *object);
+
 /* True while a user program is running (its exit syscall unwinds to the launcher). */
 bool usermode_is_active(void);
 

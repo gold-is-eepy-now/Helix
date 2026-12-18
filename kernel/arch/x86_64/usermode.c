@@ -132,17 +132,37 @@ typedef struct {
     uint64_t flags;
 } user_page_t;
 
+#define USER_HELD_MAX 8   /* shared regions one process may have mapped */
+
 typedef struct {
     user_page_t pages[ELF_MAX_PAGES];
     size_t count;
+    object_t *held[USER_HELD_MAX];   /* regions this process has mapped; each holds a reference */
+    size_t held_count;
 } user_pages_t;
 
 /* The running process's page list (set while it runs; see usermode_brk). */
 static user_pages_t *g_proc_pages;
 
+/* Keep `object` alive for as long as the running process exists, because the process now has
+ * it mapped and a mapping is not a handle: closing the last handle must not free memory that
+ * another process can still reach. Mapping the same object again costs nothing. */
+bool usermode_hold_object(object_t *object) {
+    user_pages_t *up = g_proc_pages;
+    if (up == NULL || object == NULL) return false;
+    for (size_t i = 0; i < up->held_count; i++)
+        if (up->held[i] == object) return true;
+    if (up->held_count >= USER_HELD_MAX || !object_retain(object)) return false;
+    up->held[up->held_count++] = object;
+    return true;
+}
+
 /* Free every data and stack frame a process was given, then the list itself. */
 static void free_user_pages(user_pages_t *up) {
     if (up == NULL) return;
+    /* Drop the references that kept mapped shared memory alive. The process has stopped running
+     * (or is being unwound), so nothing reads those frames through its mappings any more. */
+    for (size_t i = 0; i < up->held_count; i++) object_release(up->held[i]);
     for (size_t i = 0; i < up->count; i++) {
         pmm_free_frame(up->pages[i].frame);
     }

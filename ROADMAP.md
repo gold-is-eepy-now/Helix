@@ -336,6 +336,9 @@ Deferred on purpose, not done:
   reads a FAT32 volume on it, and `vblk selftest` writes, reads back and restores sectors.
   Polled, one device, kernel-resident (not isolated). Tested under QEMU/TCG only. The
   `runtime/optional_drivers` adapters are still outlines, not working drivers.
+- ✅ Shared memory between processes: `SYS_SHM_CREATE` (docs/33-shared-memory.md). Passed to children at spawn;
+  freed when the last handle and every mapping are gone. QEMU/TCG only. Not yet used by `blksvc`, and handles
+  cannot yet be transferred over a channel at run time.
 - 🚧 Device capabilities: a *device region* object (`OBJECT_TYPE_DEVICE_REGION`, `kernel/src/device.c`)
   names a range of physical memory; `SYS_DEVICE_MAP` (44) maps it into a ring-3 process if the
   caller holds a handle with READ (and WRITE for a writable mapping). Only kernel code can create

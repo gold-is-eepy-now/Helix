@@ -60,6 +60,10 @@ extern const uint8_t user_blob_fputest_start[];
 extern const uint8_t user_blob_fputest_end[];
 extern const uint8_t user_blob_mathtest_start[];
 extern const uint8_t user_blob_mathtest_end[];
+extern const uint8_t user_blob_shmtest_start[];
+extern const uint8_t user_blob_shmtest_end[];
+extern const uint8_t user_blob_shmchild_start[];
+extern const uint8_t user_blob_shmchild_end[];
 
 static const userprog_t g_progs[] = {
     { "sh",   "/bin/sh",   user_blob_sh_start,   user_blob_sh_end },
@@ -90,6 +94,8 @@ static const userprog_t g_progs[] = {
     { "vblkdrv", "/bin/vblkdrv", user_blob_vblkdrv_start, user_blob_vblkdrv_end },
     { "fputest", "/bin/fputest", user_blob_fputest_start, user_blob_fputest_end },
     { "mathtest", "/bin/mathtest", user_blob_mathtest_start, user_blob_mathtest_end },
+    { "shmtest", "/bin/shmtest", user_blob_shmtest_start, user_blob_shmtest_end },
+    { "shmchild", "/bin/shmchild", user_blob_shmchild_start, user_blob_shmchild_end },
 };
 
 #define PROG_COUNT (sizeof(g_progs) / sizeof(g_progs[0]))
