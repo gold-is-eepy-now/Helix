@@ -116,6 +116,18 @@ helix/
 
 ---
 
+## Screenshots (Dev branch)
+
+Taken from QEMU on the `Dev` branch (0.5.98-dev.20261217). Every screen is listed in [docs/23-desktop-dev.md](docs/23-desktop-dev.md).
+
+| First boot: create the first account | Sign-in | Desktop |
+| --- | --- | --- |
+| ![First boot](docs/images/dev-desktop/02-first-boot-create-account.png) | ![Sign-in](docs/images/dev-desktop/18-sign-in.png) | ![Desktop](docs/images/dev-desktop/05-desktop.png) |
+
+| Start menu | Terminal (`help`) | Settings |
+| --- | --- | --- |
+| ![Start menu](docs/images/dev-desktop/06-start-menu.png) | ![Terminal](docs/images/dev-desktop/09-terminal-help.png) | ![Settings](docs/images/dev-desktop/20-settings-aero-blue.png) |
+
 ## Building and running
 
 ### Just want to run it?
