@@ -21,7 +21,7 @@ native object model. They are not the foundation.
 > scheduler/threads/IPC, user space/ELF/syscalls, driver framework, filesystems,
 > and networking/display/input object frameworks.
 > M1–M3 built the boot chain, interactive shell, and physical memory foundations.
-> However USB support isn't there neither is applespi, Will update when support is added. At this stage it is planned and in the powderworks!
+> USB HID support is partially implemented and currently verified in QEMU through the UHCI host controller, including root ports, hubs, and keyboard/mouse input. Real-hardware support is not yet verified. xHCI support and AppleSPI-based internal keyboard support remain under development, We'll be King of the mountains soon! "Mountain in the shadow of lights! Rain in the valley below..." -Peter Garrett 1990 
 
 ---
 
