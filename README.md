@@ -2,7 +2,7 @@
 
 **A from-scratch x86_64 operating system whose native architecture is built on
 object handles, capabilities, message passing, and isolated driver services —
-not on Unix.**
+not on Unix. CONTRIBUTORS WANTED!!!**
 
 Helix is not Linux, not BSD, and not Unix internally. It is a long-term,
 open-source research OS. Linux and BSD compatibility are planned as *runtimes
@@ -16,10 +16,9 @@ native object model. They are not the foundation.
 > runs kernel threads with a round-robin scheduler and timer preemption
 > (`thread_context_t` + `thread_switch_to`), and passes rendezvous messages
 > between kernel threads through channels (`channel_send`/`channel_recv`).
-> M1–M12 all complete: boot chain, shell, memory management, virtual memory,
+> M1–M10 all complete: boot chain, shell, memory management, virtual memory,
 > exceptions/IDT, PIC/PIT, guard pages/NX, object manager, capabilities,
-> scheduler/threads/IPC, user space/ELF/syscalls, driver framework, filesystems,
-> and networking/display/input object frameworks.
+> scheduler/threads/IPC, user space/ELF/syscalls, driver framework.
 > M1–M3 built the boot chain, interactive shell, and physical memory foundations.
 > USB HID support is partially implemented and currently verified in QEMU through the UHCI host controller, including root ports, hubs, and keyboard/mouse input. Real-hardware support is not yet verified. xHCI support and AppleSPI-based internal keyboard support remain under development, We'll be King of the mountains soon! "Mountain in the shadow of lights! Rain in the valley below..." -Peter Garrett 1990 
 
@@ -112,7 +111,6 @@ helix/
 ├── ROADMAP.md
 ├── CONTRIBUTING.md
 ├── CLAUDE.md
-└── third-party.zip Planned doom support, before building extract me!! delete the old third-party folder
 ```
 
 ---
@@ -387,6 +385,9 @@ Mel's jobs:
 * Maintain MelDev, regularly put semi-stable builds into "Dev". 
 
 ---
+## AI Disclaimer
+This project is made with large help from Artifical Intelligence, We (me 'gold' and Mel) would love for real humans to help but in the meantime we'll keep developing and when the time comes we'll make sure this code is absolutely readable and clear. If you want to help out just shoot me a post on Bluesky! at https://bsky.app/profile/gold-craves-coffee.neocities.org 
+
 
 ## License
 
