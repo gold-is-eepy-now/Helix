@@ -86,3 +86,27 @@ Settings cycles five themes with `t` (or the Theme button). Settings names the a
 The screenshot after cycling back shows Helix Aero Blue again:
 
 ![Back to Helix Aero Blue](images/dev-desktop/25-theme-back-to-aero-blue.png)
+
+## Wallpapers
+
+Settings cycles 13 wallpapers with `w` (or the Wallpaper button). The first follows the theme; the
+others are fixed gradients. The button names the current one. These captures come from the same
+QEMU run, in order, from Helix Aero Blue.
+
+| Wallpaper | Screenshot |
+| --- | --- |
+| Theme default | ![Theme default](images/dev-wallpapers/w00-theme-default.png) |
+| Sunset Bright | ![Sunset Bright](images/dev-wallpapers/w01.png) |
+| Sunset Dark | ![Sunset Dark](images/dev-wallpapers/w02.png) |
+| Aurora Bright | ![Aurora Bright](images/dev-wallpapers/w03.png) |
+| Aurora Dark | ![Aurora Dark](images/dev-wallpapers/w04.png) |
+| Dusk Bright | ![Dusk Bright](images/dev-wallpapers/w05.png) |
+| Dusk Dark | ![Dusk Dark](images/dev-wallpapers/w06.png) |
+| Ocean Bright | ![Ocean Bright](images/dev-wallpapers/w07.png) |
+| Ocean Dark | ![Ocean Dark](images/dev-wallpapers/w08.png) |
+| Forest Bright | ![Forest Bright](images/dev-wallpapers/w09.png) |
+| Forest Dark | ![Forest Dark](images/dev-wallpapers/w10.png) |
+| Candy Bright | ![Candy Bright](images/dev-wallpapers/w11.png) |
+| Candy Dark | ![Candy Dark](images/dev-wallpapers/w12.png) |
+
+The wallpaper lives in memory only, so it resets at boot.

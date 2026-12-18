@@ -140,6 +140,15 @@ Settings cycles five themes with `t`. Each row is one theme, shown in Settings:
 | --- | --- |
 | ![Light](docs/images/dev-desktop/23-theme-light.png) | ![Dark](docs/images/dev-desktop/24-theme-dark.png) |
 
+### Wallpapers
+
+Settings cycles 13 wallpapers with `w`; the first follows the theme. Four are shown here, and all
+13 are in [docs/23-desktop-dev.md](docs/23-desktop-dev.md#wallpapers).
+
+| Theme default | Sunset Bright | Dusk Bright | Candy Dark |
+| --- | --- | --- | --- |
+| ![Theme default](docs/images/dev-wallpapers/w00-theme-default.png) | ![Sunset Bright](docs/images/dev-wallpapers/w01.png) | ![Dusk Bright](docs/images/dev-wallpapers/w05.png) | ![Candy Dark](docs/images/dev-wallpapers/w12.png) |
+
 ## Building and running
 
 ### Just want to run it?
