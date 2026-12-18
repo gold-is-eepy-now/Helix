@@ -9,7 +9,7 @@ open-source research OS. Linux and BSD compatibility are planned as *runtimes
 that run on top of the Helix kernel*, translating Unix behaviour into Helix's
 native object model. They are not the foundation.
 
-> Status: **Everything up to M12 complete.** The kernel owns its page tables
+> Status: **Everything up to M10 is complete.** The kernel owns its page tables
 > (`map`/`unmap`/`protect`), handles CPU exceptions with readable reports, takes a
 > 100 Hz timer interrupt, manages objects and rights-bearing handles, enforces
 > revocable capabilities with a least-privilege check in `capability_allows()`,
@@ -21,6 +21,7 @@ native object model. They are not the foundation.
 > scheduler/threads/IPC, user space/ELF/syscalls, driver framework, filesystems,
 > and networking/display/input object frameworks.
 > M1–M3 built the boot chain, interactive shell, and physical memory foundations.
+> However USB support isn't there neither is applespi, Will update when support is added. At this stage it is planned and in the powderworks!
 
 ---
 
