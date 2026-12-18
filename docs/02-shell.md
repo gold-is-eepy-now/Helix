@@ -352,6 +352,8 @@ shows it; typing `myprog arg1 arg2` runs it.
 | `memtest` / `vmtest` | self-tests for heap and virtual-memory operations |
 | `stacktest` | checks dedicated stack, guard-page fault recovery and NX enforcement |
 | `objects` | live object count and kernel handle-table usage |
+| `input` | list registered input devices (bus, ids, capabilities, counters); `input selftest` checks the input subsystem (docs/34) |
+| `shm [label]` | pages held by shared-memory regions and the allocator's frame count (docs/33) |
 | `objtest` | self-test for object references, handle rights and closing |
 | `captest` | self-test for capability derivation, rights checks and revocation, including denial cases |
 | `ipctest` | self-test for channel timeouts and wake-ups: an empty receive times out, a timed-out send leaves nothing pending, a sleeping sender wakes a parked receiver |

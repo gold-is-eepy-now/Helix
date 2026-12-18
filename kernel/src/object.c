@@ -41,9 +41,12 @@ object_t *object_create(object_type_t type, size_t payload_size,
     /* Only the first six types can be created. The later enum values (DEVICE, BLOCK_DEVICE, ...)
      * are refused here, which means device_create() and the other users of them get NULL today;
      * that was true before device regions existed and is left alone. DEVICE_REGION is allowed
-     * because device.c needs it (docs/29-device-capabilities.md). */
+     * because device.c needs it (docs/29-device-capabilities.md), and INPUT_DEVICE because
+     * input_device.c does (docs/34-input-subsystem.md): before that, input_device_create()
+     * could never have returned an object. */
     bool creatable = type > OBJECT_TYPE_NONE &&
-                     (type <= OBJECT_TYPE_CAPABILITY || type == OBJECT_TYPE_DEVICE_REGION);
+                     (type <= OBJECT_TYPE_CAPABILITY || type == OBJECT_TYPE_DEVICE_REGION ||
+                      type == OBJECT_TYPE_INPUT_DEVICE);
     if (!g_initialized || !creatable || g_next_object_id == 0) {
         return NULL;
     }

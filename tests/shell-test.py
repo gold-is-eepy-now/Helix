@@ -769,6 +769,25 @@ def main():
             check("fat reads the virtio disk's volume label", "label VIRTIOFAT", timeout=60)
             ser.send("fat vblk1 sum /big.bin\n")
             check("fat sum over virtio-blk matches the host", f"fat: /big.bin 100000 bytes, sum {vblk_sum}", timeout=120)
+            # Input subsystem (docs/34): device objects, events, rights, overflow, removal, lifetime.
+            ser.send("input selftest\n")
+            for label in ("a device with no capabilities is refused", "a device with no name is refused",
+                          "create a keyboard and a mouse (a real object is returned)", "both devices are registered",
+                          "the press is read first, through a READ handle", "a handle without READ cannot read",
+                          "a handle without WRITE cannot push", "a WRITE handle can push",
+                          "a keyboard refuses movement events", "refused pushes are counted (2)",
+                          "consecutive movements merge into one event of 7", "a button press sets the button state",
+                          "a mouse refuses key events",
+                          "a flood fills the queue (63) and the rest are counted as dropped",
+                          "input_next_key delivers a virtual keyboard's event to a consumer",
+                          "input_next_pointer reports movement and the right button",
+                          "a removed device refuses events", "and gives nothing to read, even through an old handle",
+                          "every object created here is freed (no leak)"):
+                check("input selftest: %s" % label, "input selftest: %s: ok" % label, timeout=60)
+            check("input selftest reaches its passing result", "input selftest: PASS", timeout=60)
+            ser.send("input\n")
+            check("input lists the PS/2 keyboard as a registered device", "PS/2 keyboard: keyboard on ps2", timeout=30)
+            check("input lists the PS/2 mouse as a registered device", "PS/2 mouse: mouse on ps2", timeout=30)
             # M10: user-created shared memory (docs/33). The kernel's page count must return to 0.
             ser.send("shm before\n")
             check("shm: no shared pages before shmtest", "shm[before]: 0 pages in use")
@@ -914,7 +933,22 @@ def main():
 
         ser.send("objects\n")
         check("object manager reports statistics", "Object manager")
-        check("object registry starts empty", "live objects : 0")
+        # Registered input devices (PS/2 keyboard and mouse here) are live objects, so "empty"
+        # means "only the input devices". Read the last count printed, not the first one found.
+        ser.send("input\n")
+        m_dev = ser.read_regex(r"input: (\d+) device\(s\)", timeout=30)
+        input_objects = int(m_dev.group(1)) if m_dev else -1
+
+        def live_objects_equal(label, expect):
+            before = len(re.findall(r"live objects : (\d+)", ser.text()))
+            ser.send("objects\n")
+            # Wait for the whole line including the digits: the prefix alone can arrive first.
+            ser.read_regex(r"(?s)(?:live objects : \d+.*){%d}" % (before + 1), timeout=30)
+            counts = re.findall(r"live objects : (\d+)", ser.text())
+            check_true(label + " (live objects %s, expected %d)" % (counts[-1] if counts else "?", expect),
+                       bool(counts) and int(counts[-1]) == expect)
+
+        live_objects_equal("object registry holds only the input devices", input_objects)
 
         ser.send("objtest\n")
         check("objtest rejects invalid rights and handles",
@@ -926,8 +960,7 @@ def main():
                    "M5 object self-test: PASS" in
                    ser.text().split("objtest\n", 1)[-1])
 
-        ser.send("objects\n")
-        check("objtest leaves no objects behind", "live objects : 0")
+        live_objects_equal("objtest leaves no objects behind", input_objects)
 
         # M8: channel timeouts and wake-ups (the sleeping sender is woken by a tick).
         ser.send("ipctest\n")
@@ -963,8 +996,7 @@ def main():
               "resolve rejects missing capability handles: ok")
         check("M6 capability self-test passes",
               "M6 capability self-test: PASS")
-        ser.send("objects\n")
-        check("captest leaves no objects behind", "live objects : 0")
+        live_objects_equal("captest leaves no objects behind", input_objects)
 
         ser.send("t2info\n")
         check("t2info reports the Apple T2 security SoC state",

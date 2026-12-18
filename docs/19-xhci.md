@@ -1,7 +1,7 @@
 # 19. xHCI (USB 3) host controller: stage 1, read-only discovery
 
 Status: **discovery only; QEMU-tested with `qemu-xhci`.** Not run on the MacBook Air 7,2.
-No keyboard or other device works through xHCI yet.
+No keyboard or other device works through xHCI yet. The driver has no command ring, event ring, device contexts or transfers; see docs/35-input-usb-audit.md for what it needs.
 
 ## What stage 1 does
 

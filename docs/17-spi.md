@@ -20,7 +20,7 @@ Transfers have **not** run on any hardware. The MacBook Air 7,2 has not been tes
   8086:9CE6, validates BAR0, enables memory decoding (not bus mastering), maps one page,
   resets the LPSS block, programs the SSP, reads back to verify, and only then marks the
   controller ready.
-- `apple_topcase_spi.c` is **not** written. The Apple protocol is a separate stage.
+- `apple_topcase_spi.c` exists only as a read-only probe (docs/18): it reads one frame and checks a CRC. The Apple protocol (writes, commands, keyboard and trackpad reports) is **not** written. No SPI transfer has run on hardware.
 
 ## Verified register definitions and their sources
 

@@ -54,15 +54,12 @@
 #include "net.h"
 #include "net_dns.h"
 #include "net_icmp.h"
-#include "ps2_mouse.h"
 #include "kstring.h"
 #include "userprogs.h"
 #include "panic.h"
 #include "shell.h"
 #include "usermode.h"
 #include "time.h"
-#include "usb_host.h"
-#include "usb_hid.h"
 
 /* Win98-style palette, packed for the framebuffer at run time. */
 static uint32_t c_desk, c_face, c_white, c_dark, c_black, c_navy, c_gray;
@@ -2885,10 +2882,9 @@ static int handle_click(int x, int y, uint32_t sh) {
 /* Read the mouse. Moves the pointer by the accumulated delta and reports a left
  * click (button press edge). Safe to call when no mouse is attached. */
 static int poll_pointer(void) {
-    usb_host_poll();
-    usb_hid_mouse_t m;
-    /* USB mouse first, then the PS/2 mouse (QEMU's default pointer). */
-    bool moved = usb_hid_get_mouse_event(&m) || ps2_mouse_get_event(&m);
+    input_pointer_t m;
+    /* One call covers every mouse and touchpad, whatever bus it is on. */
+    bool moved = input_next_pointer(&m);
     uint32_t sw = fb_width(), sh = fb_height();
     int result = PTR_NONE;
     /* The button state comes from the packet. With no new packet, m is not written,
@@ -3467,10 +3463,8 @@ bool desktop_run(void) {
     g_cur_shown = false;
     g_outline_shown = false;
     g_drag = -1;
-    usb_host_poll();
-    usb_hid_mouse_t discard;
-    usb_hid_get_mouse_event(&discard);     /* drop motion from before the desktop */
-    ps2_mouse_get_event(&discard);
+    input_pointer_t discard = {0, 0, 0};
+    (void)input_next_pointer(&discard);    /* drop motion from before the desktop */
     g_button_was_down = (discard.buttons & 1u) != 0;
 
     for (int i = 0; i < MAX_WIN; i++) g_win[i].used = false;

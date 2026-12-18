@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "input_device.h"
 #include "io.h"
 #include "klog.h"
 
@@ -37,10 +38,8 @@
 static bool g_present;
 static uint8_t g_packet[3];
 static int g_index;
-static uint8_t g_buttons;
-static int32_t g_pending_dx;
-static int32_t g_pending_dy;
-static bool g_has_motion;
+static uint8_t g_buttons;                 /* button state of the previous packet */
+static object_t *g_device;                /* the input device this mouse publishes into */
 
 /* Bounded spins: a missing controller must not hang the boot. */
 static bool wait_input_clear(void) {
@@ -75,9 +74,6 @@ void ps2_mouse_init(void) {
     g_present = false;
     g_index = 0;
     g_buttons = 0;
-    g_pending_dx = 0;
-    g_pending_dy = 0;
-    g_has_motion = false;
 
     if (!controller_write(I8042_STATUS, CMD_ENABLE_AUX)) {
         klog_note(KLOG_INPUT, "[ps2] controller did not accept the aux enable\n");
@@ -123,38 +119,34 @@ void ps2_mouse_feed(uint8_t byte) {
     if (status & 0x10u) dx -= 256;         /* the sign bits extend the 8-bit values */
     if (status & 0x20u) dy -= 256;
 
-    g_pending_dx += dx;
-    g_pending_dy += -dy;                   /* PS/2 Y is up; screen Y is down */
+    if (g_device == NULL) return;          /* before registration there is nobody to tell */
+    if (dx != 0) input_device_push(g_device, INPUT_EV_REL, INPUT_REL_X, dx);
+    if (dy != 0) input_device_push(g_device, INPUT_EV_REL, INPUT_REL_Y, -dy);   /* PS/2 Y is up; screen Y is down */
+    uint8_t changed = (uint8_t)((status ^ g_buttons) & 0x07u);
+    for (uint16_t b = 0; b < 3u; b++) {
+        if (changed & (1u << b)) input_device_push(g_device, INPUT_EV_BUTTON, b, (status >> b) & 1u);
+    }
     g_buttons = status & 0x07u;
-    g_has_motion = true;
+}
+
+void ps2_mouse_register(void) {
+    if (!g_present || g_device != NULL) return;
+    input_device_info_t info = {
+        .type = INPUT_DEVICE_MOUSE, .bus = INPUT_BUS_PS2,
+        .caps = INPUT_CAP_REL | INPUT_CAP_BUTTONS, .name = "PS/2 mouse",
+    };
+    g_device = input_device_create(&info);
+    if (g_device == NULL) klog_note(KLOG_INPUT, "[ps2] could not register the mouse as an input device\n");
 }
 
 /* Pull every mouse byte waiting in the controller. Stops at a keyboard byte, which
  * the keyboard driver must read. */
-static void drain(void) {
+void ps2_mouse_pump(void) {
+    if (!g_present) return;
     for (int i = 0; i < 64; i++) {
         uint8_t status = inb(I8042_STATUS);
         if ((status & STATUS_OUT_FULL) == 0) break;
         if ((status & STATUS_AUX) == 0) break;
         ps2_mouse_feed(inb(I8042_DATA));
     }
-}
-
-static int16_t clamp16(int32_t v) {
-    if (v > 32767) return 32767;
-    if (v < -32768) return -32768;
-    return (int16_t)v;
-}
-
-bool ps2_mouse_get_event(usb_hid_mouse_t *event) {
-    if (!g_present || event == NULL) return false;
-    drain();
-    if (!g_has_motion) return false;
-    event->dx = clamp16(g_pending_dx);
-    event->dy = clamp16(g_pending_dy);
-    event->buttons = g_buttons;
-    g_pending_dx = 0;
-    g_pending_dy = 0;
-    g_has_motion = false;
-    return true;
 }

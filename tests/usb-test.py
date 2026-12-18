@@ -237,8 +237,19 @@ def run_scenario(index, scenario):
             if scenario["keyboard"]:
                 check("USB keyboard delivered reports for the typed keys",
                       bool(reports) and int(reports[-1]) > 0)
+                # The reports must also reach the input subsystem, not just be counted: the input
+                # device the USB interface registered must show the events it published. (A
+                # negative control that dropped them in the USB sink passed the report check alone.)
+                ser.send("input\n")
+                ser.pump(2)
+                published = re.findall(r"USB keyboard: keyboard on usb.*?published (\d+)", ser.text())
+                check("USB keyboard registered as an input device that published key events",
+                      bool(published) and int(published[-1]) > 0)
             else:
                 check("no USB keyboard reported without one attached", not reports)
+                ser.send("input\n")
+                ser.pump(2)
+                check("no USB keyboard input device without one attached", "USB keyboard: keyboard on usb" not in ser.text())
     finally:
         proc.kill()
         proc.wait()

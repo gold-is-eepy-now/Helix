@@ -36,6 +36,9 @@
 #include "vmm.h"
 #include "time.h"
 #include "usb_hid.h"
+#include "heap.h"
+#include "input.h"
+#include "input_device.h"
 
 /* ------------------------------------------------------------- constants */
 
@@ -162,6 +165,9 @@ typedef struct {
     uint32_t reports;         /* reports delivered to usb_hid */
     uint32_t last_status;     /* TD status word at the last completion */
     uint8_t last[8];          /* first bytes of the last report, for diagnosis */
+    object_t *input;          /* the input device this interface publishes into (NULL if none) */
+    usb_hid_kbd_t *kbd;       /* keyboard decoder state (allocated for keyboard interfaces only) */
+    usb_hid_mouse_t mouse;    /* mouse decoder state */
     uhci_qh_t *qh;
     uint32_t qh_phys;
     uhci_td_t *td;
@@ -517,6 +523,41 @@ static bool hub_port_status(const usb_device_t *h, uint8_t port, uint16_t *statu
 
 /* ------------------------------------------------------------- HID interrupt */
 
+/* Where decoded HID events go: the input device of the interface that produced them. */
+static void sink_key(void *ctx, int key, bool pressed) {
+    input_device_push((object_t *)ctx, INPUT_EV_KEY, (uint16_t)key, pressed ? 1 : 0);
+}
+static void sink_rel(void *ctx, int axis, int delta) {
+    input_device_push((object_t *)ctx, INPUT_EV_REL, (uint16_t)axis, delta);
+}
+static void sink_button(void *ctx, unsigned button, bool down) {
+    input_device_push((object_t *)ctx, INPUT_EV_BUTTON, (uint16_t)button, down ? 1 : 0);
+}
+static const usb_hid_sink_t g_hid_sink = { sink_key, sink_rel, sink_button };
+
+/* Register the interface as an input device so the shell and desktop receive its events. A
+ * failure is reported and leaves the interface polled but silent; it never stops enumeration. */
+static void hid_register_input(const usb_device_t *d, usb_ep_t *e) {
+    input_device_info_t info = {
+        .type = e->kind == KIND_KEYBOARD ? INPUT_DEVICE_KEYBOARD : INPUT_DEVICE_MOUSE,
+        .bus = INPUT_BUS_USB, .vendor = d->vid, .product = d->pid,
+        .caps = e->kind == KIND_KEYBOARD ? INPUT_CAP_KEYS : (INPUT_CAP_REL | INPUT_CAP_BUTTONS),
+    };
+    strcpy(info.name, e->kind == KIND_KEYBOARD ? "USB keyboard" : "USB mouse");
+    if (e->kind == KIND_KEYBOARD) {
+        e->kbd = kzalloc(sizeof(*e->kbd));
+        if (e->kbd == NULL) {
+            console_write("[usb] out of memory for the keyboard decoder\n");
+            return;
+        }
+        usb_hid_kbd_init(e->kbd);
+    } else {
+        usb_hid_mouse_init(&e->mouse);
+    }
+    e->input = input_device_create(&info);
+    if (e->input == NULL) console_write("[usb] could not register the HID interface as an input device\n");
+}
+
 /* Point the endpoint's TD at the next report. Called after every completion. */
 static void interrupt_arm(const usb_device_t *d, usb_ep_t *e) {
     e->td->link = LINK_T;
@@ -543,6 +584,7 @@ static void interrupt_attach(usb_device_t *d, usb_ep_t *e) {
     e->buf_phys = page_phys + 64u;
     e->toggle = false;
 
+    hid_register_input(d, e);
     interrupt_arm(d, e);
     e->qh->horizontal = hc->qh_int->horizontal;          /* splice in before qh_ctl */
     __sync_synchronize();
@@ -558,6 +600,9 @@ void usb_host_poll(void) {
         for (unsigned k = 0; k < d->ep_count; k++) {
             usb_ep_t *e = &d->eps[k];
             if (!e->armed) continue;
+            if (e->kbd != NULL && e->input != NULL) {
+                usb_hid_kbd_tick(e->kbd, time_uptime_ms(), &g_hid_sink, e->input);
+            }
             uint32_t st = e->td->status;
             if (st & TD_ACTIVE) continue;                /* no report yet (NAK) */
             e->last_status = st;
@@ -575,8 +620,12 @@ void usb_host_poll(void) {
                 got = (got == 0x7FFu) ? 0u : got + 1u;  /* field holds length - 1 */
                 if (got != 0) {
                     for (unsigned b = 0; b < 8u && b < got; b++) e->last[b] = e->buf[b];
-                    if (e->kind == KIND_KEYBOARD) usb_hid_keyboard_report(e->buf, got);
-                    else if (e->kind == KIND_MOUSE) usb_hid_mouse_report(e->buf, got);
+                    if (e->input != NULL) {
+                        if (e->kind == KIND_KEYBOARD && e->kbd != NULL)
+                            usb_hid_kbd_report(e->kbd, e->buf, got, time_uptime_ms(), &g_hid_sink, e->input);
+                        else if (e->kind == KIND_MOUSE)
+                            usb_hid_mouse_report(&e->mouse, e->buf, got, &g_hid_sink, e->input);
+                    }
                     e->reports++;
                 }
                 e->toggle = !e->toggle;
@@ -1090,10 +1139,26 @@ bool usb_host_init(uint64_t hhdm_offset) {
     if (g_hc_count != 0) return true;
     g_hhdm = hhdm_offset;
 
+    /* Resetting an EHCI controller hands all its ports to its UHCI companions. That only helps
+     * when companions exist. Chipsets without them (Intel's 5 Series PCH, which has EHCI only and
+     * routes low- and full-speed devices through an internal rate-matching hub) would lose every
+     * port to a controller that is not there, and this driver cannot drive EHCI itself yet. So
+     * leave EHCI alone unless a UHCI companion is present. (From Intel's chipset documentation;
+     * not yet confirmed on the iMac 11,2: its `usb` output decides.) */
+    pci_function_t first_uhci;
+    bool have_uhci = pci_find_class(PCI_CLASS_SERIAL_BUS, PCI_SUBCLASS_USB, PCI_PROGIF_UHCI, 0, &first_uhci);
     for (size_t i = 0; i < 8; i++) {
         pci_function_t f;
         if (!pci_find_class(PCI_CLASS_SERIAL_BUS, PCI_SUBCLASS_USB, PCI_PROGIF_EHCI, i, &f)) break;
-        ehci_release(&f, (unsigned)i);
+        if (have_uhci) {
+            ehci_release(&f, (unsigned)i);
+        } else {
+            console_write("[usb] ehci at ");
+            console_write_dec(f.bus);
+            console_write(":");
+            console_write_dec(f.device);
+            console_write(": no UHCI companion controller, left untouched (EHCI driver not written yet)\n");
+        }
     }
 
     for (size_t i = 0; i < 16 && g_hc_count < USB_MAX_HC; i++) {
@@ -1115,6 +1180,7 @@ bool usb_host_init(uint64_t hhdm_offset) {
         console_write("\n");
         for (unsigned n = 0; n < 2; n++) root_port(hc, n);
     }
+    if (g_hc_count != 0) input_register_poller(usb_host_poll);   /* the input subsystem polls us */
     return g_hc_count != 0;
 }
 

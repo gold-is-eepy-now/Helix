@@ -15,12 +15,19 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "input.h"
+#include "input_device.h"
 #include "io.h"
-#include "usb_host.h"
-#include "usb_hid.h"
+#include "klog.h"
 
 #define KBD_STATUS 0x64u
 #define KBD_DATA   0x60u
+
+/* The i8042 controller reads 0xFF on every port when it is absent (the Macs have none: their
+ * keyboards are USB or SPI). Treating that as "a controller with data" would feed 0xFF to the
+ * decoder forever, so remember whether a controller answered at all. */
+static bool g_i8042_present;
+static object_t *g_device;           /* the input device the PS/2 keyboard publishes into */
 
 static bool shift_down;
 static bool extended; /* saw the 0xE0 prefix */
@@ -67,7 +74,12 @@ static const char keymap_shift[128] = {
 };
 
 void keyboard_init(void) {
-    ps2_mouse_init();   /* the same controller serves the mouse */
+    g_i8042_present = inb(KBD_STATUS) != 0xFFu;
+    if (g_i8042_present) {
+        ps2_mouse_init();   /* the same controller serves the mouse */
+    } else {
+        klog_note(KLOG_INPUT, "[ps2] no i8042 controller (status reads 0xFF); PS/2 input disabled\n");
+    }
     shift_down = false;
     extended = false;
     for (size_t i = 0; i < sizeof(pressed_keys) / sizeof(pressed_keys[0]); i++)
@@ -92,12 +104,9 @@ static int extended_key(uint8_t code) {
     }
 }
 
-bool keyboard_read_event(keyboard_event_t *event) {
-    if (event == NULL) return false;
-    /* USB keyboards first: poll the host controller, then take decoded events.
-     * Machines without USB simply return false here and fall through to PS/2. */
-    usb_host_poll();
-    if (usb_hid_get_keyboard_event(event)) return true;
+/* Decode at most one byte from the controller. False when there was no key event (nothing waiting,
+ * a prefix byte, a mouse byte, or a key we do not map). */
+static bool ps2_read_event(keyboard_event_t *event) {
     uint8_t status = inb(KBD_STATUS);
     if ((status & 0x01) == 0) {
         return false;
@@ -150,6 +159,38 @@ bool keyboard_read_event(keyboard_event_t *event) {
     event->key = key;
     event->pressed = pressed;
     return key != 0;
+}
+
+/* Publish what the controller has queued as events on the PS/2 keyboard device. */
+static void keyboard_pump(void) {
+    if (g_device == NULL) return;
+    for (int i = 0; i < 32; i++) {
+        if ((inb(KBD_STATUS) & 0x01u) == 0) break;
+        keyboard_event_t ev;
+        if (ps2_read_event(&ev)) {
+            input_device_push(g_device, INPUT_EV_KEY, (uint16_t)ev.key, ev.pressed ? 1 : 0);
+        }
+    }
+}
+
+void keyboard_register_input(void) {
+    if (!g_i8042_present || g_device != NULL) return;
+    input_device_info_t info = {
+        .type = INPUT_DEVICE_KEYBOARD, .bus = INPUT_BUS_PS2,
+        .caps = INPUT_CAP_KEYS, .name = "PS/2 keyboard",
+    };
+    g_device = input_device_create(&info);
+    if (g_device == NULL) {
+        klog_note(KLOG_INPUT, "[ps2] could not register the keyboard as an input device\n");
+        return;
+    }
+    input_register_poller(keyboard_pump);
+    ps2_mouse_register();
+    input_register_poller(ps2_mouse_pump);
+}
+
+bool keyboard_read_event(keyboard_event_t *event) {
+    return input_next_key(event);
 }
 
 int keyboard_read(void) {

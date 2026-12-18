@@ -8,13 +8,15 @@
  *
  * Boot keyboards do not auto-repeat, so we repeat held keys in software, using
  * the same timing a PC BIOS uses (about 500 ms delay, then about 30 per second).
+ *
+ * All state lives in a usb_hid_kbd_t / usb_hid_mouse_t that the caller owns, one per interface,
+ * so two keyboards cannot disturb each other's key state. (It used to be a set of file-scope
+ * variables shared by every device.) The decoder has no kernel dependencies: events leave through
+ * a usb_hid_sink_t and the clock comes in as an argument, so tests/usb-hid-unit.c can drive it.
  */
 #include "usb_hid.h"
 
-#include "time.h"
-
 #define HID_KEY_ERROR_ROLLOVER 0x01u
-#define QUEUE_SIZE 64u
 #define REPEAT_DELAY_MS 500u
 #define REPEAT_PERIOD_MS 33u
 
@@ -25,29 +27,6 @@
 #define MOD_RCTRL 0x10u
 #define MOD_RSHIFT 0x20u
 #define MOD_RALT 0x40u
-
-static keyboard_event_t g_queue[QUEUE_SIZE];
-static unsigned g_head, g_tail;
-
-static uint8_t g_prev_keys[6];
-static uint8_t g_prev_mods;
-static int g_produced[256];          /* key emitted for each usage at press time */
-static bool g_caps_lock;
-static uint8_t g_repeat_usage;       /* 0 = nothing repeating */
-static int g_repeat_key;
-static uint64_t g_repeat_at;
-
-static usb_hid_mouse_t g_mouse;
-static uint32_t g_keyboard_reports;
-static uint32_t g_mouse_reports;
-
-static void push(int key, bool pressed) {
-    unsigned next = (g_head + 1u) % QUEUE_SIZE;
-    if (next == g_tail) return;      /* full: drop, the user will notice and type again */
-    g_queue[g_head].key = key;
-    g_queue[g_head].pressed = pressed;
-    g_head = next;
-}
 
 /* Printable keys follow the US layout, like the PS/2 driver. Letters honour
  * Caps Lock and Shift together; punctuation only honours Shift. */
@@ -98,98 +77,102 @@ static bool contains(const uint8_t *list, uint8_t usage) {
     return false;
 }
 
-static void handle_modifiers(uint8_t mods) {
+static void handle_modifiers(usb_hid_kbd_t *k, uint8_t mods, const usb_hid_sink_t *sink, void *ctx) {
     /* Announce a modifier only when the pair as a whole changes (left or right). */
-    bool shift_before = (g_prev_mods & (MOD_LSHIFT | MOD_RSHIFT)) != 0;
+    bool shift_before = (k->prev_mods & (MOD_LSHIFT | MOD_RSHIFT)) != 0;
     bool shift_now = (mods & (MOD_LSHIFT | MOD_RSHIFT)) != 0;
-    bool ctrl_before = (g_prev_mods & (MOD_LCTRL | MOD_RCTRL)) != 0;
+    bool ctrl_before = (k->prev_mods & (MOD_LCTRL | MOD_RCTRL)) != 0;
     bool ctrl_now = (mods & (MOD_LCTRL | MOD_RCTRL)) != 0;
-    bool alt_before = (g_prev_mods & (MOD_LALT | MOD_RALT)) != 0;
+    bool alt_before = (k->prev_mods & (MOD_LALT | MOD_RALT)) != 0;
     bool alt_now = (mods & (MOD_LALT | MOD_RALT)) != 0;
-    if (shift_before != shift_now) push(KBD_KEY_SHIFT, shift_now);
-    if (ctrl_before != ctrl_now) push(KBD_KEY_CTRL, ctrl_now);
-    if (alt_before != alt_now) push(KBD_KEY_ALT, alt_now);
-    g_prev_mods = mods;
+    if (shift_before != shift_now) sink->key(ctx, KBD_KEY_SHIFT, shift_now);
+    if (ctrl_before != ctrl_now) sink->key(ctx, KBD_KEY_CTRL, ctrl_now);
+    if (alt_before != alt_now) sink->key(ctx, KBD_KEY_ALT, alt_now);
+    k->prev_mods = mods;
 }
 
-void usb_hid_keyboard_report(const uint8_t *report, size_t length) {
-    if (report == NULL || length < 8) return;
-    g_keyboard_reports++;
+void usb_hid_kbd_init(usb_hid_kbd_t *k) {
+    unsigned char *p = (unsigned char *)k;
+    for (size_t i = 0; i < sizeof *k; i++) p[i] = 0;
+}
+
+bool usb_hid_kbd_report(usb_hid_kbd_t *k, const uint8_t *report, size_t length, uint64_t now_ms,
+                        const usb_hid_sink_t *sink, void *ctx) {
+    if (k == NULL || report == NULL || sink == NULL || sink->key == NULL) return false;
+    if (length < 8) return false;
+    k->reports++;
     /* All six key slots filled with 0x01 means the keyboard lost track of its
      * keys (rollover). Ignore the report; the next normal one resynchronises. */
     bool rollover = true;
     for (unsigned i = 2; i < 8; i++)
         if (report[i] != HID_KEY_ERROR_ROLLOVER) rollover = false;
-    if (rollover) return;
+    if (rollover) return true;
 
     uint8_t mods = report[0];
-    handle_modifiers(mods);
+    handle_modifiers(k, mods, sink, ctx);
     bool shift = (mods & (MOD_LSHIFT | MOD_RSHIFT)) != 0;
 
     /* Releases: usages that were held and are gone now. */
     for (unsigned i = 0; i < 6; i++) {
-        uint8_t usage = g_prev_keys[i];
+        uint8_t usage = k->prev_keys[i];
         if (usage == 0 || contains(&report[2], usage)) continue;
-        int key = g_produced[usage];
-        g_produced[usage] = 0;
-        if (key != 0) push(key, false);
-        if (g_repeat_usage == usage) g_repeat_usage = 0;
+        int key = k->produced[usage];
+        k->produced[usage] = 0;
+        if (key != 0) sink->key(ctx, key, false);
+        if (k->repeat_usage == usage) k->repeat_usage = 0;
     }
     /* Presses: usages that are new. */
     for (unsigned i = 0; i < 6; i++) {
         uint8_t usage = report[2 + i];
-        if (usage == 0 || contains(g_prev_keys, usage)) continue;
+        if (usage == 0 || contains(k->prev_keys, usage)) continue;
         if (usage == 0x39) {                       /* Caps Lock toggles on press */
-            g_caps_lock = !g_caps_lock;
+            k->caps_lock = !k->caps_lock;
             continue;
         }
-        int key = usage_to_key(usage, shift, g_caps_lock);
+        int key = usage_to_key(usage, shift, k->caps_lock);
         if (key == 0) continue;
-        g_produced[usage] = key;
-        push(key, true);
-        g_repeat_usage = usage;
-        g_repeat_key = key;
-        g_repeat_at = time_uptime_ms() + REPEAT_DELAY_MS;
+        k->produced[usage] = key;
+        sink->key(ctx, key, true);
+        k->repeat_usage = usage;
+        k->repeat_key = key;
+        k->repeat_at = now_ms + REPEAT_DELAY_MS;
     }
-    for (unsigned i = 0; i < 6; i++) g_prev_keys[i] = report[2 + i];
-    if (g_repeat_usage != 0 && !contains(report + 2, g_repeat_usage)) g_repeat_usage = 0;
-}
-
-bool usb_hid_get_keyboard_event(keyboard_event_t *event) {
-    if (event == NULL) return false;
-    if (g_repeat_usage != 0 && time_uptime_ms() >= g_repeat_at) {
-        /* Repeat only while the key is still held in the latest report. */
-        push(g_repeat_key, true);
-        g_repeat_at = time_uptime_ms() + REPEAT_PERIOD_MS;
-    }
-    if (g_tail == g_head) return false;
-    *event = g_queue[g_tail];
-    g_tail = (g_tail + 1u) % QUEUE_SIZE;
+    for (unsigned i = 0; i < 6; i++) k->prev_keys[i] = report[2 + i];
+    if (k->repeat_usage != 0 && !contains(report + 2, k->repeat_usage)) k->repeat_usage = 0;
     return true;
 }
 
-void usb_hid_mouse_report(const uint8_t *report, size_t length) {
-    if (report == NULL || length < 3) return;
-    g_mouse_reports++;
-    g_mouse.buttons = (uint8_t)(report[0] & 0x07u);
+void usb_hid_kbd_tick(usb_hid_kbd_t *k, uint64_t now_ms, const usb_hid_sink_t *sink, void *ctx) {
+    if (k == NULL || sink == NULL || sink->key == NULL) return;
+    /* Repeat only while the key is still held in the latest report. */
+    if (k->repeat_usage != 0 && now_ms >= k->repeat_at) {
+        sink->key(ctx, k->repeat_key, true);
+        k->repeat_at = now_ms + REPEAT_PERIOD_MS;
+    }
+}
+
+void usb_hid_mouse_init(usb_hid_mouse_t *m) {
+    m->buttons = 0;
+    m->reports = 0;
+}
+
+bool usb_hid_mouse_report(usb_hid_mouse_t *m, const uint8_t *report, size_t length,
+                          const usb_hid_sink_t *sink, void *ctx) {
+    if (m == NULL || report == NULL || sink == NULL || length < 3) return false;
+    m->reports++;
+    uint8_t buttons = (uint8_t)(report[0] & 0x07u);
     int dx = (int8_t)report[1];
     int dy = (int8_t)report[2];
-    int sum_x = g_mouse.dx + dx;
-    int sum_y = g_mouse.dy + dy;
-    g_mouse.dx = (int16_t)(sum_x > 32767 ? 32767 : sum_x < -32768 ? -32768 : sum_x);
-    g_mouse.dy = (int16_t)(sum_y > 32767 ? 32767 : sum_y < -32768 ? -32768 : sum_y);
-}
-
-bool usb_hid_get_mouse_event(usb_hid_mouse_t *event) {
-    if (event == NULL) return false;
-    *event = g_mouse;
-    bool moved = g_mouse.dx != 0 || g_mouse.dy != 0;
-    g_mouse.dx = 0;
-    g_mouse.dy = 0;
-    return moved || event->buttons != 0;
-}
-
-void usb_hid_report_counts(uint32_t *keyboard_reports, uint32_t *mouse_reports) {
-    if (keyboard_reports != NULL) *keyboard_reports = g_keyboard_reports;
-    if (mouse_reports != NULL) *mouse_reports = g_mouse_reports;
+    int wheel = length >= 4 ? (int8_t)report[3] : 0;
+    if (sink->rel != NULL) {
+        if (dx != 0) sink->rel(ctx, USB_HID_REL_X, dx);
+        if (dy != 0) sink->rel(ctx, USB_HID_REL_Y, dy);
+        if (wheel != 0) sink->rel(ctx, USB_HID_REL_WHEEL, wheel);
+    }
+    uint8_t changed = (uint8_t)(buttons ^ m->buttons);
+    for (unsigned b = 0; b < 3; b++) {
+        if ((changed & (1u << b)) && sink->button != NULL) sink->button(ctx, b, (buttons >> b) & 1u);
+    }
+    m->buttons = buttons;
+    return true;
 }

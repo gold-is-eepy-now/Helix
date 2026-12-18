@@ -32,7 +32,8 @@ native object model. They are not the foundation.
 | x86_64 kernel, long mode | ✅ working |
 | Serial console (16550 UART) | ✅ working (input + output, ANSI colour) |
 | Framebuffer text console (8×8 font) | ✅ working (cursor, backspace, colour) |
-| PS/2 keyboard input | ✅ working (polling, US layout, shift) |
+| PS/2 keyboard input | ✅ working (polling, US layout, shift); publishes into the input subsystem (docs/34), QEMU-tested |
+| Input subsystem (`docs/34-input-subsystem.md`) | 🚧 input devices are objects with capabilities, bounded queues and handle rights; PS/2 and USB HID publish into them; shell and desktop read from them. Unit-tested and QEMU-tested; **not tested on the MacBook Air 7,2 or iMac 11,2** |
 | Interactive shell (`helixsh`) | ✅ working, machine-tested |
 | Shell output redirection (`>`, `>>`, `<`) and ext4 file commands (`cat`, `ls`, `mkdir`, `touch`, ...) | ✅ working, machine-tested |
 | Shell scripting (`sh <file>`, `export`/`unset`/`$VAR`, `if`/`then`/`else`/`fi`, `test`) | ✅ working, machine-tested |
@@ -61,7 +62,7 @@ native object model. They are not the foundation.
 | Networking, display, and input objects | 🚧 objects exist (M12); e1000 driver, Ethernet/ARP, IPv4, ICMP echo, UDP, DNS, DHCP, TCP client and listener (`tcplisten`), HTTP/1.1 client (QEMU only; ICMP to internet addresses blocked on the test host); no HTTPS or compositor yet |
 | Linux / BSD / POSIX compatibility | 🚧 in progress (runtime subsystem) |
 | Mac / Darwin compatibility | ✅ working, machine-tested (Mach-O loader, Darwin syscalls, Mac-like FS, xattrs, plist/bundle, CLI/GUI via X11) |
-| USB HID support | 🚧 UHCI host, root ports, hubs and HID keyboard/mouse in QEMU; not yet verified on real iMac hardware (see docs/07-usb.md) |
+| USB HID support | 🚧 UHCI host, root ports, hubs and HID keyboard/mouse in QEMU; no EHCI driver, xHCI is discovery only; not verified on real hardware, and the iMac may have no UHCI at all (docs/35-input-usb-audit.md) |
 | Apple T2 security SoC | 🚧 BCE mailbox driver (PCI 106b:1801), firmware protocol handshake, `t2info` command and a control capability on the T2 device object; SEP key services and real-hardware verification pending (see docs/09-apple-t2.md) |
 
 See [ROADMAP.md](ROADMAP.md) for the full plan, [docs/02-shell.md](docs/02-shell.md)

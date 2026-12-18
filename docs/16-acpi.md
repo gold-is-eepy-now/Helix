@@ -19,7 +19,8 @@ QEMU-tested only. Not yet tested on real hardware.
 
 - **AML interpretation.** The device tree (which SPI controller, which GPIO pin
   raises the keyboard's interrupt) lives in the DSDT as bytecode. Reading it needs
-  an AML interpreter. That is stage 2.
+  an AML interpreter. That is stage 2. The interpreter must report an unsupported opcode or
+  method as an error with a diagnostic, never as success, because the keyboard driver would act on a made-up answer.
 - **Power management and sleep tables** (FACS, DSDT methods for `_PS0`, and so on).
 
 ## Test

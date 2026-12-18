@@ -28,6 +28,7 @@
 #include "gdt.h"
 #include "io.h"
 #include "kernel_stack.h"
+#include "input.h"
 #include "keyboard.h"
 #include "memory.h"
 #include "object.h"
@@ -281,6 +282,7 @@ static void kernel_main_continue(void) {
         kprintf("[xhci] no xHCI controller found\n");
     }
 
+    input_init();               /* PS/2 keyboard and mouse become input devices (needs the heap) */
     usb_report_pci_controllers();
 
     if (!usb_host_init(hhdm_request.response->offset)) {

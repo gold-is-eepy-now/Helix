@@ -410,7 +410,9 @@ the compositor do not.
 - ✅ Root ports, with hubs on root ports and devices behind hubs.
 - ✅ HID boot-protocol keyboard and mouse, decoded to the same events as PS/2.
 - ✅ `usb` shell command and a QEMU test that proves input from a hub-attached keyboard.
-- 🚧 Verification on real hardware (2010 iMac 11,2).
+- 🚧 Verification on real hardware (2010 iMac 11,2). The iMac may have EHCI only (no UHCI companions), which would need an EHCI driver with split transactions: docs/35-input-usb-audit.md.
+- ✅ Input subsystem: input devices as objects, bounded queues, one common consumer path for PS/2 and USB (docs/34). QEMU- and unit-tested only.
+- ⛔ EHCI driver, xHCI driver (rings, enumeration, transfers), USB hot-plug, AppleSPI keyboard protocol, GPIO and AML for the Air.
 - ✅ Sign-in screen USB status line (controllers, devices, keyboard and mouse report counts).
 - ✅ USB mass storage, read-only: UHCI bulk transfers, Bulk-Only Transport and SCSI READ(10) (`usb_storage.c`, docs/22-usb-storage.md). QEMU-tested only, on a root port and behind a hub.
 - ⛔ Hot-plug, hub status-change interrupts, mouse wheel, USB storage writes, EHCI/xHCI data paths.

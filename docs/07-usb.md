@@ -15,7 +15,8 @@ shell.
 | Hubs on a root port, devices behind them (nested hubs supported by the code; QEMU-tested one level only) | ✅ QEMU-tested |
 | EHCI handoff: EHCI reset so its ports belong to the companions | ✅ QEMU-tested |
 | HID boot keyboard: interrupt endpoint, report decoding, key events | ✅ QEMU-tested (plus host unit tests) |
-| HID boot mouse: report decoding | ✅ host unit tests; enumerated in QEMU; drives the desktop pointer (`usb_hid_get_mouse_event`) |
+| HID boot mouse: report decoding | ✅ host unit tests; enumerated in QEMU; drives the desktop pointer through the input subsystem (docs/34) |
+| HID events reach the shell/desktop through input devices (one per interface, decoder state per interface) | ✅ QEMU-tested, host unit tests |
 | Apple iMac 11,2 hardware | ⛔ **not tested** (no hardware here) |
 | Hot-plug, hub status-change interrupts | ⛔ not implemented; devices are found at boot only |
 | USB mass storage (Bulk-Only, read-only) | ✅ QEMU-tested (root port and behind a hub); see docs/22-usb-storage.md |
@@ -38,6 +39,12 @@ A keyboard, a mouse, and a hub are almost always full- or low-speed, so on an
 Intel PCH they are visible only through UHCI. Intel's 2009/2010 chipsets
 (the **Ibex Peak** PCH in the iMac 11,2) have two EHCI controllers and **six**
 UHCI companions, and no xHCI at all. So the iMac needs a UHCI driver.
+
+> **Correction pending hardware.** The "six UHCI companions" statement above is doubtful. The Intel 5 Series /
+> 3400 datasheet lists two EHCI controllers and an integrated rate-matching hub, and no UHCI controller (see
+> docs/35-input-usb-audit.md). If the iMac has no companions, this UHCI-only approach cannot reach its ports and an
+> EHCI driver is needed. Since December 2026 `usb_host.c` no longer resets EHCI controllers unless a UHCI
+> companion exists. Not confirmed on the machine.
 
 We do not try to drive EHCI for devices, because most of the things that
 matter on that machine are not high-speed. Instead `usb_host.c` resets each

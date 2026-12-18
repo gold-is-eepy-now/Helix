@@ -1,4 +1,4 @@
-/* keyboard.h — PS/2 keyboard input (polling, no interrupts). */
+/* keyboard.h — key codes and the PS/2 keyboard driver (polling, no interrupts). */
 #ifndef HELIX_KEYBOARD_H
 #define HELIX_KEYBOARD_H
 
@@ -50,7 +50,13 @@ void keyboard_init(void);
  * Returns printable ASCII, '\n' for Enter, 0x7F for Backspace, '\t' for Tab. */
 int keyboard_read(void);
 
-/* Read one PS/2 key press/release event, or return false if none is ready. */
+/* Register the PS/2 keyboard and mouse as input devices. Called once the object manager is up
+ * (keyboard_init runs before the heap exists). Does nothing without an i8042 controller. */
+void keyboard_register_input(void);
+
+/* Read one key press/release event from ANY input device (PS/2, USB, SPI), or return false if
+ * none is ready. This used to read the PS/2 controller directly; it now goes through the input
+ * subsystem (input.h) so the shell cannot depend on one kind of keyboard. */
 bool keyboard_read_event(keyboard_event_t *event);
 
 #endif /* HELIX_KEYBOARD_H */

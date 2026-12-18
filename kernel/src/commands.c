@@ -37,6 +37,7 @@
 #include "vmm.h"
 #include "filesystem.h"
 #include "display_surface.h"
+#include "input.h"
 #include "input_device.h"
 #include "net.h"
 #include "net_dhcp.h"
@@ -1255,6 +1256,146 @@ static void cmd_disk(int argc, char **argv) {
         kprintf("%s: USB %s %s\n", d->dev->name, d->vendor, d->product);
         disk_report(d->dev, "", "", d->block_count, d->block_size);
     }
+}
+
+
+/* input / input selftest — the input subsystem (docs/34-input-subsystem.md).
+ *   input            list the registered input devices and their counters
+ *   input selftest   exercise registration, events, rights, overflow, removal and object lifetime
+ *                    with virtual devices; does not touch real hardware devices' queues */
+static int g_input_fail;
+
+static void input_check(bool ok, const char *label) {
+    kprintf("input selftest: %s: %s\n", label, ok ? "ok" : "FAILED");
+    if (!ok) g_input_fail = 1;
+}
+
+static const char *input_type_name(input_device_type_t t) {
+    switch (t) {
+    case INPUT_DEVICE_KEYBOARD: return "keyboard";
+    case INPUT_DEVICE_MOUSE:    return "mouse";
+    case INPUT_DEVICE_TOUCHPAD: return "touchpad";
+    case INPUT_DEVICE_GAMEPAD:  return "gamepad";
+    }
+    return "?";
+}
+
+static const char *input_bus_name(input_bus_t b) {
+    switch (b) {
+    case INPUT_BUS_VIRTUAL: return "virtual";
+    case INPUT_BUS_PS2:     return "ps2";
+    case INPUT_BUS_USB:     return "usb";
+    case INPUT_BUS_SPI:     return "spi";
+    }
+    return "?";
+}
+
+static void input_list(void) {
+    unsigned n = input_device_count();
+    kprintf("input: %u device(s)\n", n);
+    for (unsigned i = 0; i < n; i++) {
+        object_t *dev = input_device_at(i);
+        input_device_status_t st;
+        if (dev == NULL || !input_device_status(dev, &st)) { if (dev) object_release(dev); continue; }
+        kprintf("  [%u] %s: %s on %s, id %04x:%04x, caps%s%s%s, pending %u, dropped %u, rejected %u, published %llu\n",
+                i, st.info.name, input_type_name(st.info.type), input_bus_name(st.info.bus),
+                (unsigned)st.info.vendor, (unsigned)st.info.product,
+                (st.info.caps & INPUT_CAP_KEYS) ? " keys" : "",
+                (st.info.caps & INPUT_CAP_REL) ? " rel" : "",
+                (st.info.caps & INPUT_CAP_BUTTONS) ? " buttons" : "",
+                st.pending, st.dropped, st.rejected, (unsigned long long)st.published);
+        object_release(dev);
+    }
+}
+
+static void input_selftest(void) {
+    g_input_fail = 0;
+    uint64_t objects_before = object_count();
+    unsigned devices_before = input_device_count();
+    handle_table_t *kt = object_kernel_handles();
+
+    input_device_info_t bad = { .type = INPUT_DEVICE_KEYBOARD, .bus = INPUT_BUS_VIRTUAL, .caps = 0, .name = "bad" };
+    input_check(input_device_create(&bad) == NULL, "a device with no capabilities is refused");
+    bad.caps = INPUT_CAP_KEYS; bad.name[0] = '\0';
+    input_check(input_device_create(&bad) == NULL, "a device with no name is refused");
+    input_check(input_device_create(NULL) == NULL, "a NULL description is refused");
+
+    input_device_info_t ki = { .type = INPUT_DEVICE_KEYBOARD, .bus = INPUT_BUS_VIRTUAL, .caps = INPUT_CAP_KEYS, .name = "selftest keyboard" };
+    input_device_info_t mi = { .type = INPUT_DEVICE_MOUSE, .bus = INPUT_BUS_VIRTUAL, .caps = INPUT_CAP_REL | INPUT_CAP_BUTTONS, .name = "selftest mouse" };
+    object_t *kb = input_device_create(&ki);
+    object_t *ms = input_device_create(&mi);
+    input_check(kb != NULL && ms != NULL, "create a keyboard and a mouse (a real object is returned)");
+    if (kb == NULL || ms == NULL) { kprintf("input selftest: FAIL\n"); return; }
+    input_check(input_device_count() == devices_before + 2u, "both devices are registered");
+
+    handle_t rd = handle_create(kt, kb, OBJECT_RIGHT_READ);
+    handle_t wr = handle_create(kt, kb, OBJECT_RIGHT_WRITE);
+    input_check(rd != 0 && wr != 0, "handles to the keyboard with READ and with WRITE");
+
+    input_event_t ev;
+    input_check(!input_device_read(kb, &ev), "an empty device has no event to read");
+    input_check(input_device_push(kb, INPUT_EV_KEY, 'a', 1) && input_device_push(kb, INPUT_EV_KEY, 'a', 0), "push a press and a release");
+    input_check(input_device_read_handle(kt, rd, &ev) && ev.type == INPUT_EV_KEY && ev.code == 'a' && ev.value == 1, "the press is read first, through a READ handle");
+    input_check(input_device_read_handle(kt, rd, &ev) && ev.code == 'a' && ev.value == 0, "the release follows, in order");
+    input_check(!input_device_read_handle(kt, rd, &ev), "the queue is empty once consumed");
+    input_check(!input_device_read_handle(kt, wr, &ev), "a handle without READ cannot read");
+    input_check(!input_device_push_handle(kt, rd, INPUT_EV_KEY, 'b', 1), "a handle without WRITE cannot push");
+    input_check(input_device_push_handle(kt, wr, INPUT_EV_KEY, 'b', 1) && input_device_read(kb, &ev) && ev.code == 'b', "a WRITE handle can push");
+    input_check(!input_device_push(kb, INPUT_EV_REL, INPUT_REL_X, 5), "a keyboard refuses movement events");
+    input_check(!input_device_push(kb, INPUT_EV_BUTTON, 0, 1), "a keyboard refuses button events");
+    input_device_status_t st;
+    input_check(input_device_status(kb, &st) && st.rejected == 2u, "refused pushes are counted (2)");
+
+    input_check(input_device_push(ms, INPUT_EV_REL, INPUT_REL_X, 3) && input_device_push(ms, INPUT_EV_REL, INPUT_REL_X, 4), "push two movements");
+    input_check(input_device_read(ms, &ev) && ev.type == INPUT_EV_REL && ev.value == 7 && !input_device_read(ms, &ev), "consecutive movements merge into one event of 7");
+    input_check(input_device_push(ms, INPUT_EV_BUTTON, 0, 1) && input_device_status(ms, &st) && st.buttons == 1u, "a button press sets the button state");
+    input_check(input_device_push(ms, INPUT_EV_BUTTON, 0, 0) && input_device_status(ms, &st) && st.buttons == 0u, "the release clears it");
+    input_check(!input_device_push(ms, INPUT_EV_KEY, 'x', 1), "a mouse refuses key events");
+    input_device_status(ms, &st);
+    unsigned drained = 0;
+    while (input_device_read(ms, &ev)) drained++;
+    input_check(drained == 2u, "the two button events were queued for reading");
+
+    /* Overflow: the queue keeps the oldest events and counts what it dropped. */
+    unsigned accepted = 0;
+    for (unsigned i = 0; i < 100u; i++) if (input_device_push(kb, INPUT_EV_KEY, 'k', i & 1u)) accepted++;
+    input_check(input_device_status(kb, &st) && st.pending == accepted && st.dropped == 100u - accepted && accepted == INPUT_QUEUE_CAP - 1u,
+                "a flood fills the queue (63) and the rest are counted as dropped");
+    while (input_device_read(kb, &ev)) { }
+
+    /* The common consumer: input_next_key sees events from any keyboard device. */
+    keyboard_event_t key;
+    input_device_push(kb, INPUT_EV_KEY, 'q', 1);
+    bool got = false;
+    for (int i = 0; i < 8 && !got; i++) got = input_next_key(&key) && key.key == 'q' && key.pressed;
+    input_check(got, "input_next_key delivers a virtual keyboard's event to a consumer");
+    input_pointer_t ptr;
+    input_device_push(ms, INPUT_EV_REL, INPUT_REL_X, -2);
+    input_device_push(ms, INPUT_EV_REL, INPUT_REL_Y, 9);
+    input_device_push(ms, INPUT_EV_BUTTON, 1, 1);
+    input_check(input_next_pointer(&ptr) && ptr.dx == -2 && ptr.dy == 9 && (ptr.buttons & 2u), "input_next_pointer reports movement and the right button");
+    input_device_push(ms, INPUT_EV_BUTTON, 1, 0);
+    input_next_pointer(&ptr);
+
+    /* Removal and lifetime. */
+    input_device_push(kb, INPUT_EV_KEY, 'z', 1);
+    input_check(input_device_remove(kb), "remove the keyboard");
+    input_check(!input_device_remove(kb), "removing it twice is refused");
+    input_check(input_device_count() == devices_before + 1u, "it left the registry");
+    input_check(!input_device_push(kb, INPUT_EV_KEY, 'y', 1), "a removed device refuses events");
+    input_check(!input_device_read_handle(kt, rd, &ev), "and gives nothing to read, even through an old handle");
+    input_check(handle_close(kt, rd) && handle_close(kt, wr), "close both handles");
+    input_device_remove(ms);
+    object_release(kb);
+    object_release(ms);
+    input_check(object_count() == objects_before, "every object created here is freed (no leak)");
+
+    kprintf("input selftest: %s\n", g_input_fail ? "FAIL" : "PASS");
+}
+
+static void cmd_input(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "selftest") == 0) input_selftest();
+    else input_list();
 }
 
 /* shm: report pages held by live shared-memory regions (SYS_SHM_CREATE, docs/33). The harness
@@ -3057,6 +3198,7 @@ const command_t helix_commands[] = {
     {"disk", "list SATA disks on the AHCI controller and read sector 0", cmd_disk},
     {"vblk", "the virtio block device: size, or `vblk selftest`", cmd_vblk},
     {"rdrv", "run the virtio-blk driver in ring 3 on the second virtio disk", cmd_rdrv},
+    {"input", "list input devices; `input selftest` checks the input subsystem", cmd_input},
     {"shm", "show pages held by shared-memory regions: shm [label]", cmd_shm},
     {"devtest", "give a ring-3 process device-region capabilities and check its rights", cmd_devtest},
     {"fat", "read a FAT32 volume on a block device: info, ls, cat, sum", cmd_fat},
