@@ -128,6 +128,18 @@ Taken from QEMU on the `Dev` branch (0.5.98-dev.20261217). Every screen is liste
 | --- | --- | --- |
 | ![Start menu](docs/images/dev-desktop/06-start-menu.png) | ![Terminal](docs/images/dev-desktop/09-terminal-help.png) | ![Settings](docs/images/dev-desktop/20-settings-aero-blue.png) |
 
+### Themes
+
+Settings cycles five themes with `t`. Each row is one theme, shown in Settings:
+
+| Helix Aero Blue (default) | Helix Aero Dark | Helix Classic |
+| --- | --- | --- |
+| ![Aero Blue](docs/images/dev-desktop/20-settings-aero-blue.png) | ![Aero Dark](docs/images/dev-desktop/21-theme-aero-dark.png) | ![Classic](docs/images/dev-desktop/22-theme-classic.png) |
+
+| Helix Light | Helix Dark |
+| --- | --- |
+| ![Light](docs/images/dev-desktop/23-theme-light.png) | ![Dark](docs/images/dev-desktop/24-theme-dark.png) |
+
 ## Building and running
 
 ### Just want to run it?

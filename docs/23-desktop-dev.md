@@ -70,3 +70,19 @@ The desktop comes from `docs/23-desktop.md` on `desktop-test`; this branch is `D
 ![sign in](images/dev-desktop/18-sign-in.png)
 
 ![desktop signed in](images/dev-desktop/19-desktop-signed-in.png)
+
+## Themes
+
+Settings cycles five themes with `t` (or the Theme button). Settings names the active theme:
+
+| Theme | Screenshot |
+| --- | --- |
+| Helix Aero Blue (default) | ![Aero Blue](images/dev-desktop/20-settings-aero-blue.png) |
+| Helix Aero Dark | ![Aero Dark](images/dev-desktop/21-theme-aero-dark.png) |
+| Helix Classic | ![Classic](images/dev-desktop/22-theme-classic.png) |
+| Helix Light | ![Light](images/dev-desktop/23-theme-light.png) |
+| Helix Dark | ![Dark](images/dev-desktop/24-theme-dark.png) |
+
+The screenshot after cycling back shows Helix Aero Blue again:
+
+![Back to Helix Aero Blue](images/dev-desktop/25-theme-back-to-aero-blue.png)
