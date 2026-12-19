@@ -6,6 +6,7 @@
  * before introducing concurrent callers.
  */
 #include "object.h"
+#include "irqlock.h"
 
 #include "heap.h"
 #include "kstring.h"
@@ -26,6 +27,16 @@ static uint64_t g_next_object_id;
 static uint64_t g_object_count;
 static handle_table_t g_kernel_handles;
 static bool g_initialized;
+
+/* Test-only (see heap.c): with -DOBJECT_RACE_PROBE the reference-count update spins between its
+ * load and its store, so `objstress` can show that it fails without the interrupt-off section. */
+#ifdef OBJECT_RACE_PROBE
+static void object_race_probe(void) {
+    for (volatile uint32_t i = 0; i < 60000; i++) { }
+}
+#else
+#define object_race_probe() ((void)0)
+#endif
 
 void object_manager_init(void) {
     if (g_initialized) return;
@@ -59,45 +70,76 @@ object_t *object_create(object_type_t type, size_t payload_size,
             return NULL;
         }
     }
-    object->id = g_next_object_id++;
     object->type = type;
     object->references = 1;
     object->payload_size = payload_size;
     object->destroy = destroy;
+    /* The id counter, the list head and the count are shared: publish under the interrupt mask. */
+    unsigned long flags = irqlock_save();
+    object->id = g_next_object_id++;
     object->next = g_objects;
     g_objects = object;
     g_object_count++;
+    irqlock_restore(flags);
     return object;
 }
 
 object_t *object_lookup(uint64_t id) {
     if (!g_initialized || id == 0) return NULL;
+    unsigned long flags = irqlock_save();
+    object_t *found = NULL;
     for (object_t *object = g_objects; object != NULL; object = object->next) {
         if (object->id == id) {
-            return object_retain(object) ? object : NULL;
+            found = object_retain(object) ? object : NULL;
+            break;
         }
     }
-    return NULL;
+    irqlock_restore(flags);
+    return found;
 }
 
 bool object_retain(object_t *object) {
-    if (object == NULL || object->destroying || object->references == 0 ||
-        object->references == UINT32_MAX) return false;
-    object->references++;
-    return true;
+    if (object == NULL) return false;
+    unsigned long flags = irqlock_save();
+    bool ok = !object->destroying && object->references != 0 && object->references != UINT32_MAX;
+    if (ok) {
+#ifdef OBJECT_RACE_PROBE
+        uint32_t r = object->references;
+        object_race_probe();
+        object->references = r + 1;
+#else
+        object->references++;
+#endif
+    }
+    irqlock_restore(flags);
+    return ok;
 }
 
 void object_release(object_t *object) {
-    if (object == NULL || object->references == 0) return;
-    if (--object->references != 0) return;
-
-    object_t **link = &g_objects;
-    while (*link != NULL && *link != object) link = &(*link)->next;
-    if (*link == object) {
-        *link = object->next;
-        if (g_object_count != 0) g_object_count--;
+    if (object == NULL) return;
+    /* Drop the reference and, if it was the last, take the object off the list, all under the
+     * mask. The destroy callback runs outside it: it may free memory or release other objects. */
+    unsigned long flags = irqlock_save();
+    if (object->references == 0) { irqlock_restore(flags); return; }
+#ifdef OBJECT_RACE_PROBE
+    uint32_t r = object->references;
+    object_race_probe();
+    object->references = r - 1;
+    bool last = object->references == 0;
+#else
+    bool last = --object->references == 0;
+#endif
+    if (last) {
+        object_t **link = &g_objects;
+        while (*link != NULL && *link != object) link = &(*link)->next;
+        if (*link == object) {
+            *link = object->next;
+            if (g_object_count != 0) g_object_count--;
+        }
+        object->destroying = true;
     }
-    object->destroying = true;
+    irqlock_restore(flags);
+    if (!last) return;
     if (object->destroy != NULL) object->destroy(object, object->payload);
     kfree(object->payload);
     kfree(object);
@@ -125,13 +167,16 @@ void handle_table_close_all(handle_table_t *table) {
     if (table == NULL) return;
     for (size_t i = 0; i < HANDLE_TABLE_CAPACITY; i++) {
         handle_entry_t *entry = &table->entries[i];
-        if (entry->object == NULL) continue;
+        unsigned long flags = irqlock_save();
         object_t *object = entry->object;
-        entry->object = NULL;
-        entry->rights = 0;
-        entry->generation++;
-        if (entry->generation == 0) entry->generation = 1;
-        object_release(object);
+        if (object != NULL) {
+            entry->object = NULL;
+            entry->rights = 0;
+            entry->generation++;
+            if (entry->generation == 0) entry->generation = 1;
+        }
+        irqlock_restore(flags);
+        if (object != NULL) object_release(object);   /* may run a destroy callback: unmasked */
     }
 }
 
@@ -154,64 +199,91 @@ static handle_entry_t *resolve_entry(handle_table_t *table, handle_t handle) {
 handle_t handle_create(handle_table_t *table, object_t *object, uint32_t rights) {
     if (table == NULL || object == NULL || rights == 0 ||
         (rights & ~OBJECT_RIGHT_ALL) != 0) return 0;
+    /* Finding a free slot and filling it must be one step: two threads would otherwise take the
+     * same slot. (Nested calls from duplicate/transfer are fine: the mask nests.) */
+    unsigned long flags = irqlock_save();
+    handle_t result = 0;
     for (size_t i = 0; i < HANDLE_TABLE_CAPACITY; i++) {
         handle_entry_t *entry = &table->entries[i];
         if (entry->object != NULL) continue;
-        if (!object_retain(object)) return 0;
+        if (!object_retain(object)) break;
         entry->object = object;
         entry->rights = rights;
-        return encode_handle(i, entry->generation);
+        result = encode_handle(i, entry->generation);
+        break;
     }
-    return 0;
+    irqlock_restore(flags);
+    return result;
 }
 
 object_t *handle_get(handle_table_t *table, handle_t handle,
                      uint32_t required_rights, object_type_t expected_type) {
     if (required_rights == 0 || (required_rights & ~OBJECT_RIGHT_ALL) != 0) return NULL;
+    unsigned long flags = irqlock_save();
+    object_t *result = NULL;
     handle_entry_t *entry = resolve_entry(table, handle);
-    if (entry == NULL || (entry->rights & required_rights) != required_rights ||
-        (expected_type != OBJECT_TYPE_NONE && entry->object->type != expected_type) ||
-        !object_retain(entry->object)) return NULL;
-    return entry->object;
+    if (entry != NULL && (entry->rights & required_rights) == required_rights &&
+        (expected_type == OBJECT_TYPE_NONE || entry->object->type == expected_type) &&
+        object_retain(entry->object)) {
+        result = entry->object;
+    }
+    irqlock_restore(flags);
+    return result;
 }
 
 handle_t handle_duplicate(handle_table_t *table, handle_t source,
                           uint32_t reduced_rights) {
+    unsigned long flags = irqlock_save();
+    handle_t result = 0;
     handle_entry_t *entry = resolve_entry(table, source);
-    if (entry == NULL || !(entry->rights & OBJECT_RIGHT_DUPLICATE) ||
-        reduced_rights == 0 || (reduced_rights & ~entry->rights) != 0) return 0;
-    return handle_create(table, entry->object, reduced_rights);
+    if (entry != NULL && (entry->rights & OBJECT_RIGHT_DUPLICATE) &&
+        reduced_rights != 0 && (reduced_rights & ~entry->rights) == 0) {
+        result = handle_create(table, entry->object, reduced_rights);
+    }
+    irqlock_restore(flags);
+    return result;
 }
 
 handle_t handle_transfer(handle_table_t *from, handle_t src, handle_table_t *to, uint32_t rights) {
+    unsigned long flags = irqlock_save();
+    handle_t result = 0;
     handle_entry_t *entry = resolve_entry(from, src);
-    if (entry == NULL || to == NULL || !(entry->rights & OBJECT_RIGHT_DUPLICATE) ||
-        rights == 0 || (rights & ~entry->rights) != 0) return 0;
-    return handle_create(to, entry->object, rights);
+    if (entry != NULL && to != NULL && (entry->rights & OBJECT_RIGHT_DUPLICATE) &&
+        rights != 0 && (rights & ~entry->rights) == 0) {
+        result = handle_create(to, entry->object, rights);
+    }
+    irqlock_restore(flags);
+    return result;
 }
 
 bool handle_close(handle_table_t *table, handle_t handle) {
+    unsigned long flags = irqlock_save();
     handle_entry_t *entry = resolve_entry(table, handle);
-    if (entry == NULL) return false;
-    object_t *object = entry->object;
-    entry->object = NULL;
-    entry->rights = 0;
-    entry->generation++;
-    if (entry->generation == 0) entry->generation = 1;
-    object_release(object);
+    object_t *object = entry != NULL ? entry->object : NULL;
+    if (object != NULL) {
+        entry->object = NULL;
+        entry->rights = 0;
+        entry->generation++;
+        if (entry->generation == 0) entry->generation = 1;
+    }
+    irqlock_restore(flags);
+    if (object == NULL) return false;
+    object_release(object);   /* the destroy callback runs unmasked */
     return true;
 }
 
 bool handle_inspect(handle_table_t *table, handle_t handle, handle_info_t *info) {
+    unsigned long flags = irqlock_save();
     handle_entry_t *entry = resolve_entry(table, handle);
-    if (entry == NULL || info == NULL || !(entry->rights & OBJECT_RIGHT_INSPECT)) {
-        return false;
+    bool ok = entry != NULL && info != NULL && (entry->rights & OBJECT_RIGHT_INSPECT);
+    if (ok) {
+        info->object_id = entry->object->id;
+        info->type = entry->object->type;
+        info->reference_count = entry->object->references;
+        info->rights = entry->rights;
     }
-    info->object_id = entry->object->id;
-    info->type = entry->object->type;
-    info->reference_count = entry->object->references;
-    info->rights = entry->rights;
-    return true;
+    irqlock_restore(flags);
+    return ok;
 }
 
 uint64_t handle_count(const handle_table_t *table) {

@@ -736,6 +736,81 @@ static void cmd_threadtest(int argc, char **argv) {
     console_write(ok ? "threadtest: PASS\n" : "threadtest: FAIL\n");
 }
 
+/* objstress: three kernel threads hammer one shared object and one shared handle table while the
+ * timer preempts them. Reference counts, handle-slot ownership and the object list must come out
+ * exactly right. Built with -DOBJECT_RACE_PROBE the reference-count update is widened (object.c)
+ * so the test can be seen to fail without the interrupt-off sections. */
+#define OBJSTRESS_THREADS 3
+#ifdef OBJECT_RACE_PROBE
+#define OBJSTRESS_ROUNDS 1500
+#else
+#define OBJSTRESS_ROUNDS 500000
+#endif
+static handle_table_t g_objstress_table;
+static object_t *g_objstress_shared;
+static volatile uint32_t g_objstress_done;
+static volatile uint32_t g_objstress_bad;
+static volatile bool g_objstress_go;
+
+static void objstress_worker(void) {
+    while (!g_objstress_go) thread_yield();
+    for (int round = 0; round < OBJSTRESS_ROUNDS; round++) {
+        /* Reference count of one object shared by every thread. */
+        if (object_retain(g_objstress_shared)) object_release(g_objstress_shared);
+
+        /* A slot in a table shared by every thread: it must stay ours until we close it. */
+        handle_t h = handle_create(&g_objstress_table, g_objstress_shared,
+                                   OBJECT_RIGHT_READ | OBJECT_RIGHT_DUPLICATE);
+        if (h != 0) {
+            object_t *got = handle_get(&g_objstress_table, h, OBJECT_RIGHT_READ, OBJECT_TYPE_EVENT);
+            if (got != g_objstress_shared) g_objstress_bad++;
+            if (got != NULL) object_release(got);
+            if (!handle_close(&g_objstress_table, h)) g_objstress_bad++;
+        }
+
+        /* The object list: create and destroy. */
+        object_t *o = object_create(OBJECT_TYPE_EVENT, 0, NULL);
+        if (o != NULL) object_release(o);
+    }
+    g_objstress_done++;
+    thread_finish_current();
+}
+
+static void cmd_objstress(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("Object and handle concurrency self-test\n");
+    bool ok = true;
+    handle_table_init(&g_objstress_table);
+    g_objstress_shared = object_create(OBJECT_TYPE_EVENT, 0, NULL);
+    ok &= ipctest_check(g_objstress_shared != NULL, "shared object is created");
+    if (g_objstress_shared == NULL) { console_write("objstress: FAIL\n"); return; }
+    uint64_t objects_before = object_count();
+    g_objstress_done = 0;
+    g_objstress_bad = 0;
+    g_objstress_go = false;
+    for (int t = 0; t < OBJSTRESS_THREADS; t++) {
+        ok &= ipctest_check(thread_create(objstress_worker) != NULL, "worker thread is created");
+    }
+    uint64_t preempts_before = thread_preempt_count();
+    g_objstress_go = true;
+    uint64_t deadline = thread_deadline_after_ms(120000);
+    while (g_objstress_done < OBJSTRESS_THREADS && thread_now() < deadline) thread_yield();
+    uint64_t preempts = thread_preempt_count() - preempts_before;
+    kprintf("  preemptions during the run: %llu\n", (unsigned long long)preempts);
+    ok &= ipctest_check(preempts >= 20, "the workers were really preempted (at least 20 switches)");
+    ok &= ipctest_check(g_objstress_done == OBJSTRESS_THREADS, "all workers finish");
+    ok &= ipctest_check(g_objstress_bad == 0, "no handle slot was shared or lost");
+    ok &= ipctest_check(object_reference_count(g_objstress_shared) == 1,
+                        "the shared object's reference count is exact");
+    ok &= ipctest_check(handle_count(&g_objstress_table) == 0, "the shared table is empty again");
+    ok &= ipctest_check(object_count() == objects_before, "the object list lost and leaked nothing");
+    object_release(g_objstress_shared);
+    g_objstress_shared = NULL;
+    ok &= ipctest_check(object_count() == objects_before - 1, "the shared object is destroyed");
+    console_write(ok ? "objstress: PASS\n" : "objstress: FAIL\n");
+}
+
 static void cmd_captest(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -3355,6 +3430,7 @@ const command_t helix_commands[] = {
     {"captest", "exercise capability rights and revocation", cmd_captest},
     {"ipctest", "channel timeouts and wake-ups self-test", cmd_ipctest},
     {"threadtest", "thread lifecycle: finished threads are reaped and their stacks recycled", cmd_threadtest},
+    {"objstress", "object/handle stress test with preempting threads", cmd_objstress},
     {"heaptest", "kernel heap stress test with preempting threads", cmd_heaptest},
     {"ticks",   "show the PIT timer tick count",         cmd_ticks},
     {"swint",   "software-trigger the timer vector",      cmd_swint},

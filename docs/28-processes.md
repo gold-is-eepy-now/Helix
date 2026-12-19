@@ -51,10 +51,18 @@ inside one.
 | Kernel heap (`heap.c`) | `kmalloc`/`kfree` mask interrupts; `kfree` only coalesces physically adjacent blocks | `heaptest` |
 | Physical frame allocator (`pmm.c`) | alloc/free mask interrupts | `heaptest` (heap grows through it) |
 | Event ring (`klog.c`) | slot claim masks interrupts; `klog_dump` fixes its window once | `log` check in the suite |
+| Object list, reference counts (`object.c`) | create/lookup/retain/release mask interrupts; the destroy callback runs unmasked | `objstress` |
+| Handle tables (`object.c`) | create/get/duplicate/transfer/close/inspect mask interrupts per call; the final release runs unmasked | `objstress` |
+| Async process list (`usermode.c`) | spawn and wait mask interrupts around list edits | `/bin/conctest` (no dedicated race test) |
 | Run queue, channels, input queues | `thread_critical_enter/exit` (already) | `ipctest`, `input selftest` |
 
-Not protected yet (audit, not fixed): the object table and handle tables, the process table, ext4
-and the network buffers. Ring-3 processes are not preempted at all.
+Not protected yet (audit, not fixed): ext4, the network buffers, and the per-process tables
+(descriptors, handles of the running process) that are swapped on a context switch. Ring-3 processes
+are not preempted at all. Zombie cleanup is not done: a process that is never waited for keeps its
+record and a slot of the 16-process limit, because the kernel does not track who a process's parent
+is. `objstress` result with `-DOBJECT_RACE_PROBE` (reference-count update widened): without the
+masks it fails on handle slots, the reference count and destruction (515 preemptions); with them it
+passes (719 preemptions), all under QEMU/TCG.
 
 ### Thread lifecycle (0.5.102)
 

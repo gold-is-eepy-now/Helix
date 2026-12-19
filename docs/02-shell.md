@@ -356,6 +356,7 @@ shows it; typing `myprog arg1 arg2` runs it.
 | `shm [label]` | pages held by shared-memory regions and the allocator's frame count (docs/33) |
 | `objtest` | self-test for object references, handle rights and closing |
 | `captest` | self-test for capability derivation, rights checks and revocation, including denial cases |
+| `objstress` | object/handle stress test: three preempted kernel threads share one object and one handle table; checks exact reference counts, no shared or lost handle slot, and that the object list leaks nothing |
 | `threadtest` | thread lifecycle self-test: 60 short threads (both exit paths) reuse stacks instead of piling them up, a burst of 28 returns surplus stack frames to the frame allocator, and finished threads leave the run queue |
 | `heaptest` | stress test for the kernel heap under real timer preemption: three kernel threads allocate, fill, verify and free random blocks for a few seconds; checks that preemptions happened, no block was shared, and the heap's links and accounting are intact (`heap_check`) |
 | `ipctest` | self-test for channel timeouts and wake-ups: an empty receive times out, a timed-out send leaves nothing pending, a sleeping sender wakes a parked receiver |

@@ -964,6 +964,18 @@ def main():
         live_objects_equal("objtest leaves no objects behind", input_objects)
 
         # M8: channel timeouts and wake-ups (the sleeping sender is woken by a tick).
+        # --- object list, reference counts and a shared handle table under real preemption ---
+        ser.send("objstress\n")
+        for label in ["the workers were really preempted (at least 20 switches)",
+                      "all workers finish",
+                      "no handle slot was shared or lost",
+                      "the shared object's reference count is exact",
+                      "the shared table is empty again",
+                      "the object list lost and leaked nothing",
+                      "the shared object is destroyed"]:
+            check("objstress: " + label, label + ": ok", 180)
+        check("objstress: PASS", "objstress: PASS", 180)
+
         # --- thread lifecycle: reaping, stack reuse, both exit paths ---
         ser.send("threadtest\n")
         for label in ["60 threads run to completion (finish and exit paths)",

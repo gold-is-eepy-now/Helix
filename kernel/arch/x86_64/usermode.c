@@ -667,9 +667,11 @@ static int64_t spawn_async_common(const char *path, int argc, const char *const 
     }
     (void)t;
     p->pid = g_next_pid++;
+    unsigned long irq = thread_critical_enter();   /* the list is shared; the timer can switch threads */
     p->next = g_async_procs;
     g_async_procs = p;
     g_async_count++;
+    thread_critical_exit(irq);
     klog_note(KLOG_PROC, "[proc] spawn async %s pid=%u\n", path, (unsigned)p->pid);
     return (int64_t)p->pid;
 }
@@ -704,9 +706,11 @@ int64_t usermode_wait(uint32_t pid) {
         (void)thread_block_until(THREAD_NO_DEADLINE);
     }
     int64_t status = p->status;
+    unsigned long irq = thread_critical_enter();
     proc_t **pp = async_find(pid);   /* the list may have changed while we slept */
     if (*pp == p) *pp = p->next;
     g_async_count--;
+    thread_critical_exit(irq);
     kfree(p);
     return status;
 }
