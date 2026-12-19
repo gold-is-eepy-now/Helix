@@ -125,6 +125,9 @@ void thread_finish_current(void);
 /* Mark the current thread DONE and release it. */
 void thread_exit_current(void);
 
+/* Timer-driven thread switches since boot. Tests use it to confirm preemption really happened. */
+uint64_t thread_preempt_count(void);
+
 /* The thread that is running right now (NULL before thread_init). */
 thread_t *thread_current(void);
 

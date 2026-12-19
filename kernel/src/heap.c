@@ -16,6 +16,7 @@
 
 #include <stdbool.h>
 
+#include "irqlock.h"
 #include "kstring.h"
 #include "pmm.h"
 
@@ -40,6 +41,19 @@ static size_t align_up(size_t value, size_t align) {
 }
 
 static bool heap_grow(size_t min_payload);
+static void kfree_locked(void *ptr);
+
+/* Test-only. Built with -DHEAP_RACE_PROBE, kmalloc spins for a while between choosing a free
+ * block and claiming it. That turns a window of a few instructions into one a 100 Hz timer
+ * tick hits all the time, so `heaptest` can prove it detects an unprotected heap. Normal
+ * builds compile this to nothing. */
+#ifdef HEAP_RACE_PROBE
+static void heap_race_probe(void) {
+    for (volatile uint32_t i = 0; i < 150000; i++) { }
+}
+#else
+#define heap_race_probe() ((void)0)
+#endif
 
 void heap_init(uint64_t hhdm_offset) {
     g_hhdm = hhdm_offset;
@@ -83,7 +97,7 @@ static bool heap_grow(size_t min_payload) {
     return true;
 }
 
-void *kmalloc(size_t size) {
+static void *kmalloc_locked(size_t size) {
     if (size == 0) {
         return NULL;
     }
@@ -94,6 +108,7 @@ void *kmalloc(size_t size) {
             if (!block->free || block->size < need) {
                 continue;
             }
+            heap_race_probe();
             /* Split off the tail if the remainder can hold a header plus at
              * least one aligned payload. */
             if (block->size >= need + sizeof(block_t) + HEAP_ALIGN) {
@@ -122,6 +137,22 @@ void *kmalloc(size_t size) {
     return NULL;
 }
 
+/* The heap lists are shared by every thread and the timer can switch threads at any
+ * instruction, so each public entry point runs with interrupts masked. The sections are short
+ * (a list walk), which keeps interrupt latency bounded. kzalloc zeroes outside the lock. */
+void *kmalloc(size_t size) {
+    unsigned long flags = irqlock_save();
+    void *p = kmalloc_locked(size);
+    irqlock_restore(flags);
+    return p;
+}
+
+void kfree(void *ptr) {
+    unsigned long flags = irqlock_save();
+    kfree_locked(ptr);
+    irqlock_restore(flags);
+}
+
 void *kzalloc(size_t size) {
     void *ptr = kmalloc(size);
     if (ptr != NULL) {
@@ -130,7 +161,7 @@ void *kzalloc(size_t size) {
     return ptr;
 }
 
-void kfree(void *ptr) {
+static void kfree_locked(void *ptr) {
     if (ptr == NULL) {
         return;
     }
@@ -142,7 +173,8 @@ void kfree(void *ptr) {
     g_used -= block->size;
 
     /* Coalesce with the next block. */
-    if (block->next != NULL && block->next->free) {
+    if (block->next != NULL && block->next->free &&
+        (uint8_t *)block + sizeof(block_t) + block->size == (uint8_t *)block->next) {
         block_t *next = block->next;
         block->size += sizeof(block_t) + next->size;
         block->next = next->next;
@@ -151,7 +183,8 @@ void kfree(void *ptr) {
         }
     }
     /* Coalesce with the previous block. */
-    if (block->prev != NULL && block->prev->free) {
+    if (block->prev != NULL && block->prev->free &&
+        (uint8_t *)block->prev + sizeof(block_t) + block->prev->size == (uint8_t *)block) {
         block_t *prev = block->prev;
         prev->size += sizeof(block_t) + block->size;
         prev->next = block->next;
@@ -179,4 +212,29 @@ uint64_t heap_block_count(void) {
         count++;
     }
     return count;
+}
+
+/* Walk the whole list and count structural faults. Used by the `heaptest` stress test: if two
+ * threads ever interleave inside kmalloc/kfree, the list links or the byte accounting break
+ * and this notices. Returns 0 for a healthy heap. */
+uint64_t heap_check(void) {
+    uint64_t faults = 0;
+    uint64_t used = 0;
+    uint64_t total = 0;
+    block_t *prev = NULL;
+    unsigned long flags = irqlock_save();
+    uint64_t walked = 0;
+    for (block_t *block = g_head; block != NULL; block = block->next) {
+        /* A corrupt list can loop; stop and report instead of hanging the kernel. */
+        if (++walked > (1ull << 22)) { faults++; break; }
+        if (block->prev != prev) faults++;
+        if (block->size == 0 || (block->size & (HEAP_ALIGN - 1)) != 0) faults++;
+        if (!block->free) used += block->size;
+        total += block->size + sizeof(block_t);
+        prev = block;
+    }
+    if (used != g_used) faults++;
+    if (total != g_total) faults++;
+    irqlock_restore(flags);
+    return faults;
 }

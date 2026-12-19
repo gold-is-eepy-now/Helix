@@ -6,9 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* GDT selectors (index << 3). RPL is added at use time. */
-#define SEL_KERNEL_CODE 0x08
-#define SEL_KERNEL_DATA 0x10
+/* GDT selectors (index << 3). RPL is added at use time.
+ * There are no SEL_KERNEL_* constants on purpose: the kernel runs on Limine's code and data
+ * selectors (64-bit code is 0x28 there), so read CS at run time (see g_kernel_cs in thread.c). */
 #define SEL_USER_CODE   0x18
 #define SEL_USER_DATA   0x20
 

@@ -26,4 +26,8 @@ uint64_t heap_used_bytes(void);
 uint64_t heap_total_bytes(void);
 uint64_t heap_block_count(void);
 
+/* Walk the block list and count structural faults (bad links, sizes, byte accounting).
+ * 0 means the heap is consistent. */
+uint64_t heap_check(void);
+
 #endif /* HELIX_HEAP_H */

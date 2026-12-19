@@ -168,6 +168,16 @@ restore the full register set, `rip`, `rsp`, and RFLAGS from a saved context
 Timer preemption rebuilds the interrupted thread's context from the interrupt
 frame and hands the run queue to the next thread.
 
+> **Correction (0.5.101).** Until 0.5.101 this did not actually happen for kernel
+> threads. `thread_tick` compared the interrupted CS with a hard-coded `0x08`, but the
+> kernel runs on Limine's GDT where the 64-bit code selector is `0x28`, so the test never
+> matched and a running kernel thread was never preempted (it only switched when it
+> yielded or blocked). The earlier "machine-tested" wording covered the cooperative paths.
+> Fixed by reading CS at `thread_init`; `heaptest` now counts real timer switches
+> (`thread_preempt_count()`) and fails if there are none. Turning preemption on exposed
+> and fixed three races: unlocked heap and PMM, and a `klog` dump that chased its own
+> head. Ring-3 processes are still not preempted (see docs/28-processes.md).
+
 ## M8 — IPC and channels ✅
 
 - ✅ Channels as first-class objects.

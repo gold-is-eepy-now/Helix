@@ -82,6 +82,13 @@ static thread_t *g_current;
 static uint64_t g_next_thread_id;
 static uintptr_t g_bump_vaddr;
 static uint64_t g_now;      /* ticks since boot; advanced by thread_tick */
+static uint64_t g_preempts; /* timer-driven switches since boot (for tests) */
+/* The kernel's code selector, read from CS in thread_init. Limine loads its own GDT and the
+ * kernel keeps its selectors (gdt.c only appends), so the 64-bit code selector is Limine's 0x28,
+ * not a number we can hard-code. thread_tick compares the interrupted CS against this to tell a
+ * kernel thread from ring-3 code. (It used to compare against 0x08, which never matched, so
+ * kernel threads were never preempted.) */
+static uint16_t g_kernel_cs;
 static thread_switch_hook_t g_switch_hook;
 
 /* The next READY thread after `cur` in round-robin order, or NULL if none is READY.
@@ -129,6 +136,7 @@ static void wait_for_wakeup(thread_t *cur) {
 }
 
 void thread_init(void) {
+    __asm__ volatile("movw %%cs, %0" : "=r"(g_kernel_cs));
     g_next_thread_id = 1;
     g_bump_vaddr = (uintptr_t)KERNEL_STACK_TOP;
     g_now = 0;
@@ -196,7 +204,7 @@ thread_t *thread_create_sized(void (*entry)(void), uint32_t stack_bytes) {
      * rsp == 8 (mod 16) at a function's first instruction, so leave 8 bytes, not 16. */
     t->ctx.rsp = vaddr + stack - 8u;
     t->ctx.rflags = THREAD_INITIAL_RFLAGS;
-    t->ctx.cs = 0x08;  /* kernel code selector */
+    t->ctx.cs = g_kernel_cs;  /* informational: resume is ret-based, CS is never reloaded */
     t->ctx.ss = 0x10;  /* kernel data selector */
     klog_event(KLOG_SCHED, "thread %llu created", (unsigned long long)t->id);
     return t;
@@ -246,7 +254,7 @@ void thread_tick(void) {
      * address space and kernel stack are global state; switching away and
      * back in the middle of a process corrupts them). Keep the quantum, retry
      * on the next tick. */
-    if (g_interrupt_frame[18] != SEL_KERNEL_CODE || usermode_is_active()) return;
+    if (g_interrupt_frame[18] != g_kernel_cs || usermode_is_active()) return;
 
     thread_t *next = rr_next_ready(cur);
     if (next == NULL) return;
@@ -279,8 +287,9 @@ void thread_tick(void) {
     ctx->cs = frame[18];  /* saved CS from interrupt frame */
     ctx->ss = frame[18];  /* SS stays same as CS in kernel mode for now */
 
-    klog_event(KLOG_SCHED, "preempt %llu -> %llu", (unsigned long long)cur->id,
-               (unsigned long long)next->id);
+    g_preempts++;
+    /* Not logged: a preemption is a 100 Hz event and would flush the 512-slot event ring in
+     * five seconds. thread_preempt_count() keeps the number instead. */
     cur->state = THREAD_READY;
     next->state = THREAD_RUNNING;
     g_current = next;
@@ -389,6 +398,10 @@ void thread_receiver_main(void) {
     for (;;) {
         thread_yield();
     }
+}
+
+uint64_t thread_preempt_count(void) {
+    return g_preempts;
 }
 
 thread_t *thread_current(void) {

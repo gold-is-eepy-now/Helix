@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 
+#include "irqlock.h"
 #include "kstring.h"
 
 #define LOW_RESERVED_FRAMES (1024u * 1024u / PAGE_SIZE)
@@ -132,7 +133,7 @@ void pmm_init(const struct pmm_region *regions, size_t count, uint64_t hhdm_offs
     g_search_hint = LOW_RESERVED_FRAMES;
 }
 
-uintptr_t pmm_alloc_frame(void) {
+static uintptr_t alloc_frame_locked(void) {
     if (g_bitmap == NULL) return 0;
     for (uint64_t i = g_search_hint; i < g_top_frame; i++) {
         if (!bit_test(i)) {
@@ -149,7 +150,7 @@ uintptr_t pmm_alloc_frame(void) {
     return 0;
 }
 
-uintptr_t pmm_alloc_frames(size_t count) {
+static uintptr_t alloc_frames_locked(size_t count) {
     if (g_bitmap == NULL || count == 0 || count > g_top_frame) return 0;
     uint64_t run = 0;
     for (uint64_t i = 0; i < g_top_frame; i++) {
@@ -164,9 +165,7 @@ uintptr_t pmm_alloc_frames(size_t count) {
     return 0;
 }
 
-void pmm_free_frame(uintptr_t phys) { pmm_free_frames(phys, 1); }
-
-void pmm_free_frames(uintptr_t phys, size_t count) {
+static void free_frames_locked(uintptr_t phys, size_t count) {
     if (g_bitmap == NULL || phys % PAGE_SIZE != 0) return;
     uint64_t first = phys / PAGE_SIZE;
     for (size_t i = 0; i < count && first + i >= first; i++) {
@@ -179,6 +178,30 @@ void pmm_free_frames(uintptr_t phys, size_t count) {
     }
     if (first < g_search_hint) g_search_hint = first;
 }
+
+/* The bitmap and the counters are shared by every thread, and an allocation is a read-modify-
+ * write over them, so the public calls mask interrupts (see irqlock.h) for their duration. */
+uintptr_t pmm_alloc_frame(void) {
+    unsigned long flags = irqlock_save();
+    uintptr_t p = alloc_frame_locked();
+    irqlock_restore(flags);
+    return p;
+}
+
+uintptr_t pmm_alloc_frames(size_t count) {
+    unsigned long flags = irqlock_save();
+    uintptr_t p = alloc_frames_locked(count);
+    irqlock_restore(flags);
+    return p;
+}
+
+void pmm_free_frames(uintptr_t phys, size_t count) {
+    unsigned long flags = irqlock_save();
+    free_frames_locked(phys, count);
+    irqlock_restore(flags);
+}
+
+void pmm_free_frame(uintptr_t phys) { pmm_free_frames(phys, 1); }
 
 uint64_t pmm_total_frames(void)     { return g_top_frame; }
 uint64_t pmm_usable_frames(void)    { return g_usable_frames; }

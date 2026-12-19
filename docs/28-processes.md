@@ -37,3 +37,30 @@ Negative control: a service that discards writes fails the read-back checks in `
 
 See [docs/31-fpu-state.md](31-fpu-state.md) for the FPU/SSE state format, switch path, and
 `/bin/fputest` coverage.
+
+## Kernel locking and preemption (0.5.101)
+
+Helix is single-CPU. Kernel threads are now really preempted by the 100 Hz timer (before 0.5.101
+the check that allows a switch compared CS against the wrong selector and never passed; see the
+correction in ROADMAP.md M7). The only lock is "mask interrupts for a short section"
+(`kernel/src/irqlock.h`); nesting is safe, it is not an SMP lock, and nothing may block or yield
+inside one.
+
+| Shared state | Protection | Test |
+| --- | --- | --- |
+| Kernel heap (`heap.c`) | `kmalloc`/`kfree` mask interrupts; `kfree` only coalesces physically adjacent blocks | `heaptest` |
+| Physical frame allocator (`pmm.c`) | alloc/free mask interrupts | `heaptest` (heap grows through it) |
+| Event ring (`klog.c`) | slot claim masks interrupts; `klog_dump` fixes its window once | `log` check in the suite |
+| Run queue, channels, input queues | `thread_critical_enter/exit` (already) | `ipctest`, `input selftest` |
+
+Not protected yet (audit, not fixed): the object table and handle tables, the process table,
+`thread_exit_current` (edits the run queue with interrupts on and frees the running thread), ext4
+and the network buffers. Ring-3 processes are not preempted at all. Thread stacks are not reclaimed.
+
+`heaptest` runs three kernel threads that allocate, fill, verify and free random-size blocks for a
+few seconds and checks: real preemptions happened, no block was handed to two threads, and the
+heap's links and byte accounting are intact (`heap_check()`). The race window in `kmalloc` is a few
+instructions, too small to hit reliably at 100 Hz, so the test alone does not prove the lock is
+needed. Building with `KERNEL_EXTRA_CFLAGS=-DHEAP_RACE_PROBE` makes `kmalloc` spin between choosing
+and claiming a block. Result on that build under QEMU/TCG: without the lock the workers never
+finish (the heap list is corrupted; 2997 preemptions); with the lock it passes (1359 preemptions).

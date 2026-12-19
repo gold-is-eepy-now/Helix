@@ -596,6 +596,7 @@ def main():
         # the same event has no tag, so it cannot satisfy these checks.
         check("log records the spawn of the program", "proc] [proc] spawn /bin/args", timeout=40)
         check("log records the exit with its status", "proc] [proc] exit /bin/args status=0")
+        # The dump must terminate even though the timer keeps preempting (and so keeps logging).
         check("log ends with its end marker", "[klog] end")
 
         # Network card: the MAC is QEMU's default, the link is up, and the stage-1
@@ -963,6 +964,16 @@ def main():
         live_objects_equal("objtest leaves no objects behind", input_objects)
 
         # M8: channel timeouts and wake-ups (the sleeping sender is woken by a tick).
+        # --- kernel heap under real timer preemption (3 threads, 20000 rounds each) ---
+        ser.send("heaptest\n")
+        check("heaptest: the workers were really preempted",
+              "the workers were really preempted (at least 20 switches): ok", 180)
+        check("heaptest: all workers finish", "all workers finish: ok", 180)
+        check("heaptest: no block handed to two threads", "no block was handed to two threads: ok", 180)
+        check("heaptest: heap consistent after the run", "heap structure is consistent after the run: ok", 180)
+        check("heaptest: every worker block freed", "every worker block was freed: ok", 180)
+        check("heaptest: heap consistent after cleanup", "heap structure is consistent after cleanup: ok", 180)
+        check("heaptest: PASS", "heaptest: PASS", 180)
         ser.send("ipctest\n")
         check("ipctest: recv on an empty channel times out", "recv on an empty channel times out: ok")
         check("ipctest: recv timeout waits about 50 ms", "recv timeout waits about 50 ms: ok")

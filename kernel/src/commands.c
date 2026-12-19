@@ -574,6 +574,97 @@ static void cmd_ipctest(int argc, char **argv) {
     console_write(ok ? "ipctest: PASS\n" : "ipctest: FAIL\n");
 }
 
+
+/* heaptest: several kernel threads hammer kmalloc/kfree while the 100 Hz timer preempts them.
+ * Each block is filled with its owner's pattern and re-checked before it is freed, so two
+ * threads handed the same memory are caught, and heap_check() looks for broken links. */
+#define HEAPTEST_THREADS 3
+#define HEAPTEST_SLOTS 48
+/* A normal build needs a few seconds of work to see a few hundred preemptions; the probe build
+ * (-DHEAP_RACE_PROBE) makes every allocation slow on purpose, so it runs far fewer rounds. */
+#ifdef HEAP_RACE_PROBE
+#define HEAPTEST_ROUNDS 20000
+#else
+#define HEAPTEST_ROUNDS 300000
+#endif
+static volatile uint32_t g_heaptest_done;
+static volatile uint32_t g_heaptest_bad;
+static volatile uint32_t g_heaptest_next_id;
+static volatile bool g_heaptest_go;
+
+static void heaptest_worker(void) {
+    uint32_t id = ++g_heaptest_next_id;
+    /* Park until the starter has taken its baseline (the thread structs are heap blocks too). */
+    while (!g_heaptest_go) thread_yield();
+    uint8_t pattern = (uint8_t)(0x10u * id + 0x0Fu);
+    void *slot[HEAPTEST_SLOTS];
+    size_t len[HEAPTEST_SLOTS];
+    for (int i = 0; i < HEAPTEST_SLOTS; i++) slot[i] = NULL;
+    uint32_t seed = 0x9E3779B9u * id;
+    for (int round = 0; round < HEAPTEST_ROUNDS; round++) {
+        seed = seed * 1664525u + 1013904223u;
+        int i = (int)((seed >> 8) % HEAPTEST_SLOTS);
+        if (slot[i] != NULL) {
+            const uint8_t *p = slot[i];
+            for (size_t k = 0; k < len[i]; k++) {
+                if (p[k] != pattern) { g_heaptest_bad++; break; }
+            }
+            kfree(slot[i]);
+            slot[i] = NULL;
+        } else {
+            len[i] = 16u + ((seed >> 16) % 400u);
+            slot[i] = kmalloc(len[i]);
+            if (slot[i] != NULL) memset(slot[i], pattern, len[i]);
+        }
+    }
+    for (int i = 0; i < HEAPTEST_SLOTS; i++) {
+        if (slot[i] != NULL) kfree(slot[i]);
+    }
+    g_heaptest_done++;
+    thread_finish_current();
+}
+
+static void cmd_heaptest(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("Heap concurrency self-test\n");
+    bool ok = true;
+
+    /* Fragment the heap first so first-fit walks a long list: that widens the window in which
+     * a timer tick can land in the middle of an allocation. */
+    enum { FRAG = 600 };
+    void **frag = kmalloc(FRAG * sizeof(void *));
+    for (int i = 0; frag != NULL && i < FRAG; i++) frag[i] = kmalloc(32);
+    for (int i = 0; frag != NULL && i < FRAG; i += 2) { kfree(frag[i]); frag[i] = NULL; }
+
+    g_heaptest_done = 0;
+    g_heaptest_bad = 0;
+    g_heaptest_next_id = 0;
+    g_heaptest_go = false;
+    for (int t = 0; t < HEAPTEST_THREADS; t++) {
+        ok &= ipctest_check(thread_create(heaptest_worker) != NULL, "worker thread is created");
+    }
+    uint64_t used_before = heap_used_bytes();
+    uint64_t preempts_before = thread_preempt_count();
+    g_heaptest_go = true;
+    uint64_t deadline = thread_deadline_after_ms(30000);
+    while (g_heaptest_done < HEAPTEST_THREADS && thread_now() < deadline) {
+        thread_yield();
+    }
+    uint64_t preempts = thread_preempt_count() - preempts_before;
+    kprintf("  preemptions during the run: %llu\n", (unsigned long long)preempts);
+    ok &= ipctest_check(preempts >= 20, "the workers were really preempted (at least 20 switches)");
+    ok &= ipctest_check(g_heaptest_done == HEAPTEST_THREADS, "all workers finish");
+    ok &= ipctest_check(g_heaptest_bad == 0, "no block was handed to two threads");
+    ok &= ipctest_check(heap_check() == 0, "heap structure is consistent after the run");
+    ok &= ipctest_check(heap_used_bytes() == used_before, "every worker block was freed");
+
+    for (int i = 0; frag != NULL && i < FRAG; i++) if (frag[i] != NULL) kfree(frag[i]);
+    kfree(frag);
+    ok &= ipctest_check(heap_check() == 0, "heap structure is consistent after cleanup");
+    console_write(ok ? "heaptest: PASS\n" : "heaptest: FAIL\n");
+}
+
 static void cmd_captest(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -3166,6 +3257,7 @@ const command_t helix_commands[] = {
     {"objtest", "exercise objects and handles",          cmd_objtest},
     {"captest", "exercise capability rights and revocation", cmd_captest},
     {"ipctest", "channel timeouts and wake-ups self-test", cmd_ipctest},
+    {"heaptest", "kernel heap stress test with preempting threads", cmd_heaptest},
     {"ticks",   "show the PIT timer tick count",         cmd_ticks},
     {"swint",   "software-trigger the timer vector",      cmd_swint},
     {"pitcount","read the raw PIT counter (diagnostic)",  cmd_pitcount},

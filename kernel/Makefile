@@ -37,6 +37,7 @@ KERNEL  := $(BUILD_DIR)/kernel
 #   -mno-sse/-mno-mmx/-mno-80387 / -mgeneral-regs-only
 #                         never touch FPU/SIMD state we have not saved
 #   -mcmodel=kernel       address code/data in the top 2 GiB
+# KERNEL_EXTRA_CFLAGS is for test builds only, e.g. -DHEAP_RACE_PROBE (see heap.c).
 CFLAGS := -std=gnu11 -O2 -g \
           -MMD -MP \
           -Wall -Wextra \
@@ -45,7 +46,7 @@ CFLAGS := -std=gnu11 -O2 -g \
           -fno-asynchronous-unwind-tables -fno-unwind-tables \
           -mno-red-zone -mno-mmx -mno-sse -mno-80387 -mgeneral-regs-only \
           -m64 -march=x86-64 -mcmodel=kernel \
-          -I$(INC_DIR)
+          -I$(INC_DIR) $(KERNEL_EXTRA_CFLAGS)
 
 # Link with the kernel's own linker script, no startup files, no libc.
 LDFLAGS := -nostdlib -nostartfiles -static -no-pie \

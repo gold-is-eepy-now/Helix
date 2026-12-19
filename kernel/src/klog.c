@@ -8,6 +8,7 @@
 
 #include <stddef.h>
 
+#include "irqlock.h"
 #include "panic.h"
 #include "time.h"
 
@@ -43,11 +44,17 @@ static void text_putc(char c, void *ctx) {
 /* Record one event. The slot is claimed before formatting, so an interrupt that
  * records during formatting takes the next slot rather than this one. */
 static klog_slot_t *record(klog_cat_t cat, const char *fmt, va_list args) {
-    klog_slot_t *slot = &g_ring[g_seq % KLOG_SLOTS];
-    slot->seq = g_seq;
+    /* Claim the slot with interrupts masked. This runs from the timer interrupt as well as from
+     * threads, and a tick between reading g_seq and incrementing it would give two events the
+     * same slot. Formatting happens after the claim, outside the mask. */
+    unsigned long flags = irqlock_save();
+    uint64_t seq = g_seq++;
+    klog_slot_t *slot = &g_ring[seq % KLOG_SLOTS];
+    slot->seq = seq;
     slot->ms = time_uptime_ms();
     slot->cat = (uint32_t)cat;
-    g_seq++;
+    slot->text[0] = '\0';
+    irqlock_restore(flags);
     klog_text_t t = { slot->text, KLOG_TEXT, 0 };
     kvprintf_to(text_putc, &t, fmt, args);
     /* Messages written for the serial console end in a newline; the ring keeps
@@ -93,11 +100,15 @@ static const char *cat_name(uint32_t cat) {
 }
 
 void klog_dump(void) {
-    uint64_t count = g_seq - g_first < KLOG_SLOTS ? g_seq - g_first : KLOG_SLOTS;
-    uint64_t first = g_seq - count;
+    /* Fix the window once. Events keep arriving while this prints (printing is slow and the
+     * timer keeps running), and a loop that re-read g_seq would chase the head and never end. */
+    uint64_t end = g_seq;
+    uint64_t count = end - g_first < KLOG_SLOTS ? end - g_first : KLOG_SLOTS;
+    uint64_t first = end - count;
     kprintf("\n[klog] last %llu events, oldest first:\n", (unsigned long long)count);
-    for (uint64_t i = first; i < g_seq; i++) {
+    for (uint64_t i = first; i < end; i++) {
         const klog_slot_t *slot = &g_ring[i % KLOG_SLOTS];
+        if (slot->seq != i) continue;   /* overwritten by a newer event while we printed */
         kprintf("[klog #%llu %llu ms %s] %s\n", (unsigned long long)slot->seq,
                 (unsigned long long)slot->ms, cat_name(slot->cat), slot->text);
     }
