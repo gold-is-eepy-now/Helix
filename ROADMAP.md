@@ -459,3 +459,13 @@ object system. They are not allowed to distort the native design.
 | Helix framebuffer + keyboard event primitives                   | ✅ groundwork                            |
 | Doom runtime, WAD reader, input/timing glue                     | ⛔ in progress                            |
 | Launch Doom from Helix shell and play under QEMU                | ⛔ not yet working                        |
+
+## Audio
+
+- Native Intel HDA playback supports a direct output pin to DAC route and
+  48 kHz signed 16-bit stereo PCM. `audiotest` plays a short tone.
+- `make audio-test` verifies repeated playback through QEMU's WAV backend
+  and rejection when no controller is present. See
+  [the HDA notes](docs/36-hda-audio.md).
+- General codec routing, userspace playback, mixing, capture and physical
+  MacBook 7,1 and iMac 11,2 validation remain open.

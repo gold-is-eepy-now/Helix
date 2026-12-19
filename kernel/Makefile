@@ -107,6 +107,7 @@ USER_MATH_SRCS  := $(addprefix $(USER_MATH_DIR)/src/,$(USER_MATH_NAMES)) \
                    $(USER_MATH_DIR)/amd64/fenv.c $(USER_DIR)/libm/sqrt.c $(USER_DIR)/libm/cparts.c
 USER_MATH_OBJS  := $(patsubst ../%.c,$(USER_BLOB_DIR)/libm/%.o,$(USER_MATH_SRCS))
 USER_LIBM       := $(USER_BLOB_DIR)/libm.a
+USER_AR         ?= $(shell $(CC) -print-prog-name=ar)
 USER_MATH_BINS  := mathtest
 # -w: the vendored code is built as shipped; its warnings are not ours to fix here.
 USER_MATH_CFLAGS := $(USER_CFLAGS) -w -fno-strict-aliasing -fno-math-errno -D__BSD_VISIBLE=1 \
@@ -195,7 +196,7 @@ $(USER_BLOB_DIR)/libm/%.o: ../%.c $(wildcard $(USER_MATH_DIR)/src/*.h $(USER_MAT
 $(USER_LIBM): $(USER_MATH_OBJS)
 	@mkdir -p $(dir $@)
 	@rm -f $@
-	ar rcs $@ $^
+	$(USER_AR) rcs $@ $^
 	@echo "[user] built $@"
 
 $(USER_BLOB_S): $(USER_ELFS)

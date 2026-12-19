@@ -46,7 +46,7 @@ IMAGE          := $(BUILD_DIR)/helix.img
 LINUX_SUBMODULE_DIR ?= third-party/linux
 LINUX_SUBMODULE_INITIALIZED ?= $(shell test -d "$(LINUX_SUBMODULE_DIR)" && echo yes || echo no)
 
-.PHONY: all kernel deps bios-iso bios-test i686-kernel i686-iso i686-bios-test linux-submodule linux-drivers linux-drivers-ethernet linux-drivers-wifi linux-drivers-graphics linux-drivers-sound linux-drivers-kvm linux-drivers-virtio image iso disks run run-with-linux-drivers test test-with-linux-drivers clean install userspace-apps img-with-linux-drivers mac-darwin-compat mac-test
+.PHONY: all kernel deps bios-iso bios-test i686-kernel i686-iso i686-bios-test linux-submodule linux-drivers linux-drivers-ethernet linux-drivers-wifi linux-drivers-graphics linux-drivers-sound linux-drivers-kvm linux-drivers-virtio image iso disks run run-with-linux-drivers test audio-test test-with-linux-drivers clean install userspace-apps img-with-linux-drivers mac-darwin-compat mac-test
 
 all: image
 
@@ -206,6 +206,10 @@ run: image
 
 run-with-linux-drivers: img-with-linux-drivers
 	@sh tools/run-qemu.sh "$(IMAGE)"
+
+audio-test: image
+	@python3 tests/audio-test.py "$(IMAGE)"
+	@python3 tests/audio-test.py --no-device "$(IMAGE)"
 
 test: image
 	@BUILD_DIR="$(BUILD_DIR)" python3 tests/shell-test.py "$(IMAGE)"

@@ -54,6 +54,7 @@
 #include "apple_topcase_spi.h"
 #include "xhci.h"
 #include "ahci.h"
+#include "audio.h"
 #include "block_device.h"
 #include "fat32.h"
 #include "usb_storage.h"
@@ -3310,8 +3311,34 @@ static void cmd_false(int argc, char **argv) {
     return;
 }
 
+/* Generate a quarter second of stereo PCM without using kernel FPU registers.
+ * The 48-sample period gives a 1 kHz tone at the backend's 48 kHz rate. */
+static void cmd_audiotest(int argc, char **argv) {
+    static int16_t samples[12000 * 2];
+    static const int16_t quarter[] = {
+        0, 1045, 2071, 3061, 4000, 4870, 5657,
+        6349, 6928, 7381, 7727, 7932, 8000
+    };
+    (void)argc;
+    (void)argv;
+    for (unsigned i = 0; i < 12000; i++) {
+        unsigned phase = i % 48u;
+        unsigned quadrant = phase / 12u;
+        unsigned index = phase % 12u;
+        if (quadrant & 1u) index = 12u - index;
+        int16_t sample = quarter[index];
+        if (quadrant >= 2u) sample = -sample;
+        samples[2u * i] = sample;
+        samples[2u * i + 1u] = sample;
+    }
+    console_write(audio_play_pcm(samples, 12000) ?
+                  "audiotest: playback complete\n" :
+                  "audiotest: playback failed or HDA route unavailable\n");
+}
+
 /* The table */
 const command_t helix_commands[] = {
+    {"audiotest", "play a short HDA stereo test tone", cmd_audiotest},
     {"help",    "list available commands",              cmd_help},
     {"sysinfo", "system information (Neofetch-style)",  cmd_sysinfo},
     {"neofetch","alias for sysinfo",                    cmd_neofetch},
