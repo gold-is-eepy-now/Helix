@@ -665,6 +665,76 @@ static void cmd_heaptest(int argc, char **argv) {
     console_write(ok ? "heaptest: PASS\n" : "heaptest: FAIL\n");
 }
 
+/* threadtest: finished threads are reaped, their stacks reused or freed, and both exit paths
+ * (thread_finish_current and thread_exit_current) leave the rest of the system running. */
+static volatile uint32_t g_threadtest_ran;
+
+static void threadtest_finisher(void) {
+    g_threadtest_ran++;
+    thread_finish_current();
+}
+
+static void threadtest_exiter(void) {
+    g_threadtest_ran++;
+    thread_exit_current();
+}
+
+static bool threadtest_wait_ran(uint32_t want) {
+    uint64_t deadline = thread_deadline_after_ms(10000);
+    while (g_threadtest_ran < want && thread_now() < deadline) thread_yield();
+    return g_threadtest_ran >= want;
+}
+
+static void cmd_threadtest(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("Thread lifecycle self-test\n");
+    bool ok = true;
+
+    thread_reap();
+    uint32_t threads0 = thread_count();
+
+    /* 1. Churn: 60 short threads, one at a time. Stacks must be reused, not piled up. */
+    uintptr_t high0 = thread_stack_highwater();
+    uint64_t frames0 = pmm_allocated_frames();
+    uint64_t heap0 = heap_used_bytes();
+    g_threadtest_ran = 0;
+    bool created = true, ran = true;
+    for (uint32_t i = 0; i < 60; i++) {
+        thread_t *t = thread_create((i & 1) ? threadtest_exiter : threadtest_finisher);
+        created &= t != NULL;
+        ran &= threadtest_wait_ran(i + 1);
+    }
+    ok &= ipctest_check(created && ran, "60 threads run to completion (finish and exit paths)");
+    thread_reap();
+    ok &= ipctest_check(thread_count() <= threads0, "finished threads leave the run queue");
+    ok &= ipctest_check(thread_stack_highwater() - high0 <= 2u * 2u * 4096u,
+                        "stacks are reused (region grew by at most two stacks)");
+    ok &= ipctest_check(pmm_allocated_frames() - frames0 <= 4 && heap_used_bytes() - heap0 < 4096,
+                        "60 threads cost at most a few frames, not 120");
+
+    /* 2. Burst: more simultaneous threads than the pool holds. The surplus stacks must go back to
+     * the frame allocator. */
+    thread_reap();
+    uint64_t freed0 = thread_stacks_freed();
+    uint32_t pool0 = thread_pool_count();
+    frames0 = pmm_allocated_frames();
+    g_threadtest_ran = 0;
+    enum { BURST = 28 };
+    created = true;
+    for (int i = 0; i < BURST; i++) created &= thread_create(threadtest_finisher) != NULL;
+    ok &= ipctest_check(created && threadtest_wait_ran(BURST), "28 simultaneous threads all run");
+    uint64_t frames_peak = pmm_allocated_frames();
+    thread_reap();
+    uint64_t frames1 = pmm_allocated_frames();
+    ok &= ipctest_check(thread_stacks_freed() > freed0, "surplus stacks are freed to the frame allocator");
+    ok &= ipctest_check(frames1 < frames_peak, "frame count drops after the burst is reaped");
+    ok &= ipctest_check(frames1 - frames0 <= (uint64_t)(thread_pool_count() - pool0) * 2u + 2u,
+                        "only pooled stacks stay allocated");
+    ok &= ipctest_check(thread_count() <= threads0, "burst threads leave the run queue");
+    console_write(ok ? "threadtest: PASS\n" : "threadtest: FAIL\n");
+}
+
 static void cmd_captest(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -3257,6 +3327,7 @@ const command_t helix_commands[] = {
     {"objtest", "exercise objects and handles",          cmd_objtest},
     {"captest", "exercise capability rights and revocation", cmd_captest},
     {"ipctest", "channel timeouts and wake-ups self-test", cmd_ipctest},
+    {"threadtest", "thread lifecycle: finished threads are reaped and their stacks recycled", cmd_threadtest},
     {"heaptest", "kernel heap stress test with preempting threads", cmd_heaptest},
     {"ticks",   "show the PIT timer tick count",         cmd_ticks},
     {"swint",   "software-trigger the timer vector",      cmd_swint},

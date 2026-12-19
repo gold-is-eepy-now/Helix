@@ -17,6 +17,7 @@
  * so the timer can wake it.
  */
 #include "thread.h"
+#include "irqlock.h"
 #include "klog.h"
 #include "usermode.h"
 #include "gdt.h"
@@ -70,6 +71,8 @@ struct thread {
     bool timed_out;     /* set by thread_tick when wake_at passed */
     arch_fpu_state_t fpu_state; /* x87/SSE image; FXSAVE requires 16-byte alignment */
     void *user_data;    /* a ring-3 process thread keeps its process here */
+    uintptr_t stack_base;  /* lowest address of the kernel stack (mapped, 4 KiB pages) */
+    uint32_t stack_bytes;
 };
 
 /* Implemented in thread_switch.S. */
@@ -169,34 +172,87 @@ thread_t *thread_create(void (*entry)(void)) {
     return thread_create_sized(entry, THREAD_STACK_BYTES);
 }
 
-thread_t *thread_create_sized(void (*entry)(void), uint32_t stack_bytes) {
+/* Finished threads are recycled, not leaked. A thread cannot free the stack it is running on, so
+ * thread_finish_current only marks it DONE; thread_reap (run by another thread) unlinks DONE
+ * threads. A reaped thread keeps its mapped stack in a small pool and is reused by the next
+ * thread_create of the same stack size; beyond THREAD_POOL_MAX the stack frames go back to the
+ * frame allocator and the struct to the heap. The virtual range of a freed stack is not reused
+ * (the bump pointer only moves up; the address space is large). */
+#define THREAD_POOL_MAX 16u
+static thread_t *g_pool;
+static uint32_t g_pool_count;
+static uint64_t g_stacks_freed;   /* stacks whose frames were returned (for tests) */
+
+static void stack_free_frames(uintptr_t base, uint32_t bytes) {
+    for (uintptr_t a = base; a < base + bytes; a += PAGE_SIZE) {
+        uint64_t phys = 0, flags = 0;
+        unsigned long f = irqlock_save();
+        bool mapped = vmm_get_mapping((uint64_t)a, &phys, &flags);
+        if (mapped) vmm_unmap((uint64_t)a);
+        irqlock_restore(f);
+        if (mapped) pmm_free_frame((uintptr_t)phys);
+    }
+}
+
+/* Map a fresh stack at the bump pointer. Returns its base, or 0 (everything undone). */
+static uintptr_t stack_alloc(uint32_t bytes) {
+    unsigned long f = irqlock_save();
+    uintptr_t vaddr = g_bump_vaddr;
+    g_bump_vaddr += bytes;
+    irqlock_restore(f);
+    for (uintptr_t a = vaddr; a < vaddr + bytes; a += PAGE_SIZE) {
+        uint64_t frame = pmm_alloc_frame();
+        bool ok = frame != 0;
+        if (ok) {
+            unsigned long g = irqlock_save();
+            ok = vmm_map((uint64_t)a, frame, VMM_PRESENT | VMM_WRITE);
+            irqlock_restore(g);
+            if (!ok) pmm_free_frame(frame);
+        }
+        if (!ok) {
+            stack_free_frames(vaddr, (uint32_t)(a - vaddr));
+            return 0;
+        }
+    }
+    return vaddr;
+}
+
+thread_t *thread_create_for(void (*entry)(void), uint32_t stack_bytes, void *user_data) {
     uint32_t stack = (stack_bytes + PAGE_SIZE - 1u) / PAGE_SIZE * PAGE_SIZE;
     if (stack < THREAD_STACK_BYTES) stack = THREAD_STACK_BYTES;
-    thread_t *t = kzalloc(sizeof(thread_t));
-    if (t == NULL) return NULL;
-    t->id = g_next_thread_id++;
-    t->state = THREAD_READY;
-    t->ticks = 0;
-    t->wake_at = THREAD_NO_DEADLINE;
-    t->timed_out = false;
-    arch_fpu_state_init(&t->fpu_state);
-    t->next = g_run_queue;
-    g_run_queue = t;
+    thread_reap();
 
-    uintptr_t vaddr = (uintptr_t)g_bump_vaddr;
-    for (uintptr_t a = vaddr; a < (uintptr_t)(vaddr + stack); a += PAGE_SIZE) {
-        uint64_t f = pmm_alloc_frame();
-        if (f == 0) {
-            g_run_queue = t->next; /* unlink; thread never ran */
-            return NULL;
+    /* Reuse a pooled thread with a stack of the right size, else build one. */
+    thread_t *t = NULL;
+    unsigned long f = irqlock_save();
+    for (thread_t **pp = &g_pool; *pp != NULL; pp = &(*pp)->next) {
+        if ((*pp)->stack_bytes == stack) {
+            t = *pp;
+            *pp = t->next;
+            g_pool_count--;
+            break;
         }
-        if (!vmm_map((uint64_t)a, f, VMM_PRESENT | VMM_WRITE)) {
-            pmm_free_frame(f);
-            g_run_queue = t->next; /* unlink; thread never ran */
+    }
+    irqlock_restore(f);
+    uintptr_t vaddr;
+    if (t != NULL) {
+        vaddr = t->stack_base;
+        memset(t, 0, sizeof(*t));
+    } else {
+        t = kzalloc(sizeof(thread_t));
+        if (t == NULL) return NULL;
+        vaddr = stack_alloc(stack);
+        if (vaddr == 0) {
+            kfree(t);
             return NULL;
         }
     }
-    g_bump_vaddr += stack;
+    t->stack_base = vaddr;
+    t->stack_bytes = stack;
+    t->state = THREAD_READY;
+    t->wake_at = THREAD_NO_DEADLINE;
+    t->user_data = user_data;   /* set before the thread is visible to the scheduler */
+    arch_fpu_state_init(&t->fpu_state);
     /* A new thread has no saved state; its resume point is simply `entry`
      * running on the fresh stack (16-byte aligned, per the SysV ABI). */
     t->ctx.rip = (uint64_t)(uintptr_t)entry;
@@ -206,8 +262,68 @@ thread_t *thread_create_sized(void (*entry)(void), uint32_t stack_bytes) {
     t->ctx.rflags = THREAD_INITIAL_RFLAGS;
     t->ctx.cs = g_kernel_cs;  /* informational: resume is ret-based, CS is never reloaded */
     t->ctx.ss = 0x10;  /* kernel data selector */
+
+    /* Publish last, with interrupts masked: the timer walks this list. */
+    f = irqlock_save();
+    t->id = g_next_thread_id++;
+    t->next = g_run_queue;
+    g_run_queue = t;
+    irqlock_restore(f);
     klog_event(KLOG_SCHED, "thread %llu created", (unsigned long long)t->id);
     return t;
+}
+
+thread_t *thread_create_sized(void (*entry)(void), uint32_t stack_bytes) {
+    return thread_create_for(entry, stack_bytes, NULL);
+}
+
+/* Unlink one finished thread that is not running and recycle it. Returns false if none. */
+static bool reap_one(void) {
+    thread_t *dead = NULL;
+    bool found = false;
+    unsigned long f = irqlock_save();
+    for (thread_t **pp = &g_run_queue; *pp != NULL; pp = &(*pp)->next) {
+        thread_t *t = *pp;
+        /* DONE and not current: it has already switched away (it parks with interrupts masked), so
+         * nothing runs on its stack and the scheduler no longer reads it. The boot thread (id 0)
+         * is never reaped. */
+        if (t->state == THREAD_DONE && t != g_current && t->id != 0) {
+            *pp = t->next;
+            t->next = NULL;
+            dead = t;
+            found = true;
+            break;
+        }
+    }
+    if (dead != NULL && g_pool_count < THREAD_POOL_MAX) {
+        dead->next = g_pool;
+        g_pool = dead;
+        g_pool_count++;
+        dead = NULL;
+    }
+    irqlock_restore(f);
+    if (dead != NULL) {
+        stack_free_frames(dead->stack_base, dead->stack_bytes);
+        g_stacks_freed++;
+        kfree(dead);
+    }
+    return found;
+}
+
+void thread_reap(void) {
+    while (reap_one()) { }
+}
+
+uint32_t thread_pool_count(void) { return g_pool_count; }
+uint64_t thread_stacks_freed(void) { return g_stacks_freed; }
+uintptr_t thread_stack_highwater(void) { return g_bump_vaddr; }
+
+uint32_t thread_count(void) {
+    uint32_t n = 0;
+    unsigned long f = irqlock_save();
+    for (thread_t *t = g_run_queue; t != NULL; t = t->next) n++;
+    irqlock_restore(f);
+    return n;
 }
 
 void thread_yield(void) {
@@ -368,19 +484,11 @@ void thread_finish_current(void) {
 }
 
 void thread_exit_current(void) {
-    thread_t *cur = thread_current();
-    if (cur == NULL) return;
-    thread_t **pp = &g_run_queue;
-    while (*pp != NULL && *pp != cur) {
-        pp = &(*pp)->next;
-    }
-    if (*pp != NULL) {
-        *pp = cur->next;
-        cur->next = NULL;
-    }
-    klog_event(KLOG_SCHED, "thread %llu exited", (unsigned long long)cur->id);
-    kfree(cur);
-    g_current = g_run_queue;
+    /* A thread cannot free the stack it is running on or unlink itself from a queue the timer is
+     * walking. It is marked DONE and parked for good; thread_reap recycles it from another thread.
+     * (This used to unlink and kfree the running thread and return on a freed thread's stack.) */
+    thread_finish_current();
+    for (;;) thread_yield();   /* not reached: a DONE thread is never scheduled */
 }
 
 void thread_sender_main(void) {

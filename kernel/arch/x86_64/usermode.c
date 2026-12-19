@@ -605,7 +605,7 @@ static uint32_t g_next_pid = 1;
 static unsigned g_async_count;
 
 /* The end of an async process: free what it owned, record the status, wake a waiter, and
- * stop this thread for good. (The thread and its stack are not reclaimed yet.) */
+ * stop this thread for good. (thread_reap recycles the thread and its stack later.) */
 static void proc_finish(proc_t *p, int64_t status) {
     (void)thread_critical_enter();   /* never undone: this thread does not run again */
     if (g_kernel_as_valid) vmm_switch_as(&g_kernel_as);
@@ -659,13 +659,14 @@ static int64_t spawn_async_common(const char *path, int argc, const char *const 
             return -1;
         }
     }
-    thread_t *t = thread_create_sized(proc_thread_main, ASYNC_STACK_BYTES);
+    /* The process pointer goes in at creation: the child can be scheduled the moment it exists. */
+    thread_t *t = thread_create_for(proc_thread_main, ASYNC_STACK_BYTES, p);
     if (t == NULL) {
         proc_discard(p);
         return -1;
     }
+    (void)t;
     p->pid = g_next_pid++;
-    thread_set_user_data(t, p);
     p->next = g_async_procs;
     g_async_procs = p;
     g_async_count++;

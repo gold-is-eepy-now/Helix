@@ -53,9 +53,25 @@ inside one.
 | Event ring (`klog.c`) | slot claim masks interrupts; `klog_dump` fixes its window once | `log` check in the suite |
 | Run queue, channels, input queues | `thread_critical_enter/exit` (already) | `ipctest`, `input selftest` |
 
-Not protected yet (audit, not fixed): the object table and handle tables, the process table,
-`thread_exit_current` (edits the run queue with interrupts on and frees the running thread), ext4
-and the network buffers. Ring-3 processes are not preempted at all. Thread stacks are not reclaimed.
+Not protected yet (audit, not fixed): the object table and handle tables, the process table, ext4
+and the network buffers. Ring-3 processes are not preempted at all.
+
+### Thread lifecycle (0.5.102)
+
+A thread cannot free the stack it runs on, so ending a thread only marks it DONE and parks it
+(`thread_finish_current`; `thread_exit_current` is now the same call. It used to unlink and free the
+running thread and then return on that freed thread's stack). `thread_reap`, called by every
+`thread_create`, unlinks DONE threads that are not running. A reaped thread keeps its mapped stack
+in a pool of up to 16 and is reused for the next thread with the same stack size; beyond that the
+stack frames go back to the frame allocator and the struct to the heap. The virtual range of a
+freed stack is not reused. `threadtest` checks reuse, frame return, run-queue cleanup and both exit
+paths; with reaping disabled 7 of its 9 checks fail.
+
+`thread_create_for(entry, stack, user_data)` sets the process pointer before the thread is visible:
+`spawn_async` used to set it afterwards, so a timer tick in that gap could start the child with no
+process. Still open: a process that faults in ring 3 is handled by the exception path, not audited
+here; the 32 KiB async-process stacks are now recycled, but a process that is never waited for keeps
+its `proc_t` (zombie cleanup is the next item).
 
 `heaptest` runs three kernel threads that allocate, fill, verify and free random-size blocks for a
 few seconds and checks: real preemptions happened, no block was handed to two threads, and the

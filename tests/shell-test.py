@@ -964,6 +964,20 @@ def main():
         live_objects_equal("objtest leaves no objects behind", input_objects)
 
         # M8: channel timeouts and wake-ups (the sleeping sender is woken by a tick).
+        # --- thread lifecycle: reaping, stack reuse, both exit paths ---
+        ser.send("threadtest\n")
+        for label in ["60 threads run to completion (finish and exit paths)",
+                      "finished threads leave the run queue",
+                      "stacks are reused (region grew by at most two stacks)",
+                      "60 threads cost at most a few frames, not 120",
+                      "28 simultaneous threads all run",
+                      "surplus stacks are freed to the frame allocator",
+                      "frame count drops after the burst is reaped",
+                      "only pooled stacks stay allocated",
+                      "burst threads leave the run queue"]:
+            check("threadtest: " + label, label + ": ok", 90)
+        check("threadtest: PASS", "threadtest: PASS", 90)
+
         # --- kernel heap under real timer preemption (3 threads, 20000 rounds each) ---
         ser.send("heaptest\n")
         check("heaptest: the workers were really preempted",

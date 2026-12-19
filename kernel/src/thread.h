@@ -44,10 +44,27 @@ typedef struct thread thread_t;
  * failure; the caller checks the object manager afterwards. */
 thread_t *thread_create(void (*entry)(void));
 
-/* Same, with a kernel stack of `stack_bytes` (rounded up to whole pages). Stacks come from a
- * bump region and are never reused yet, so a finished thread's stack is lost. Every new thread
- * also receives a clean x87/SSE state image for later scheduler switches. */
+/* Same, with a kernel stack of `stack_bytes` (rounded up to whole pages). A finished thread's
+ * stack is recycled (see thread_reap). Every new thread also receives a clean x87/SSE state image
+ * for later scheduler switches. */
 thread_t *thread_create_sized(void (*entry)(void), uint32_t stack_bytes);
+
+/* Same, and sets the thread's user-data pointer before the scheduler can see the thread. Use this
+ * instead of thread_create + thread_set_user_data: with timer preemption on, the new thread can
+ * run in the gap between the two calls. */
+thread_t *thread_create_for(void (*entry)(void), uint32_t stack_bytes, void *user_data);
+
+/* Recycle every finished (DONE) thread that is not running: unlink it, keep its stack in a small
+ * pool for reuse or return the stack frames to the frame allocator. Called by thread_create; call
+ * it directly to reclaim eagerly. Never call it from an interrupt handler. */
+void thread_reap(void);
+
+/* Counters for tests: threads in the run queue (including DONE ones not yet reaped), pooled
+ * threads, stacks whose frames were freed, and the top of the bump stack region. */
+uint32_t thread_count(void);
+uint32_t thread_pool_count(void);
+uint64_t thread_stacks_freed(void);
+uintptr_t thread_stack_highwater(void);
 
 /* One opaque pointer per thread. A ring-3 process thread keeps its process here. */
 void *thread_user_data(const thread_t *thread);
@@ -118,11 +135,10 @@ void thread_critical_exit(uint64_t saved);
 /* Mark an arbitrary thread's state (READY / RUNNING / WAITING / DONE). */
 void thread_set_state(thread_t *thread, thread_state_t state);
 
-/* Mark the current thread DONE. It is never scheduled again. Its stack is not
- * freed yet, so the memory is lost for the rest of the boot. */
+/* Mark the current thread DONE. It is never scheduled again; thread_reap recycles it. */
 void thread_finish_current(void);
 
-/* Mark the current thread DONE and release it. */
+/* Same as thread_finish_current; never returns. */
 void thread_exit_current(void);
 
 /* Timer-driven thread switches since boot. Tests use it to confirm preemption really happened. */
