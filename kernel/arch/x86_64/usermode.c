@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "console.h"
+#include "panic.h"
 #include "fpu.h"
 #include "gdt.h"
 #include "heap.h"
@@ -75,6 +76,26 @@ bool usermode_is_active(void) {
 void usermode_exit(uint64_t status) {
     g_active = false;
     usermode_return(g_save, status);
+}
+
+static uint64_t g_last_fault_vector, g_last_fault_cr2;
+
+void usermode_last_fault(uint64_t *vector, uint64_t *cr2) {
+    *vector = g_last_fault_vector;
+    *cr2 = g_last_fault_cr2;
+}
+
+void usermode_fault(uint64_t vector, uint64_t rip, uint64_t error_code, uint64_t cr2) {
+    g_last_fault_vector = vector;
+    g_last_fault_cr2 = cr2;
+    /* One line on the console and in the event log, then the ordinary exit path: it unwinds to
+     * launch(), which frees the address space and pages. The kernel and other processes go on. */
+    klog_event(KLOG_PROC, "process killed by exception %llu rip=%p err=%p cr2=%p",
+               (unsigned long long)vector, (uintptr_t)rip, (uintptr_t)error_code, (uintptr_t)cr2);
+    kprintf("[proc] killed by CPU exception %llu at rip=%p (error %p, cr2 %p)\n",
+            (unsigned long long)vector, (uintptr_t)rip, (uintptr_t)error_code, (uintptr_t)cr2);
+    usermode_exit(USERMODE_FAULT_STATUS_BASE + vector);
+    for (;;) { }   /* usermode_exit does not return */
 }
 
 /* -- ELF64 loader ------------------------------------------------------ */
@@ -405,6 +426,17 @@ typedef struct proc {
     uint64_t save_area[8];      /* kernel state to unwind to (an async process; launch uses it too) */
 } proc_t;
 
+/* Test-only, like HEAP_RACE_PROBE: built with -DPROC_RACE_PROBE the loader spins for a few timer
+ * ticks while it is inside the new process's address space, so a missing preemption guard shows
+ * up every time instead of one run in several. Normal builds compile it away. */
+#ifdef PROC_RACE_PROBE
+static void proc_race_probe(void) {
+    for (volatile uint32_t i = 0; i < 6000000u; i++) { }
+}
+#else
+#define proc_race_probe() ((void)0)
+#endif
+
 static bool g_kernel_as_valid;
 static bool g_hook_installed;
 
@@ -486,8 +518,13 @@ static proc_t *proc_build(const uint8_t *img, size_t len, int argc, const char *
         return NULL;
     }
 
+    /* Between the switch into the new address space and the switch back, a thread change would
+     * leave this thread running on the wrong address space (proc_switch gives a kernel thread
+     * the kernel's), so the rest of the ELF load would land in the kernel's page tables. */
+    thread_preempt_disable();
     vmm_as_t builder_as = *vmm_current_as();
     vmm_switch_as(p->as_obj);
+    proc_race_probe();
     user_pages_t *up = kzalloc(sizeof(*up));
     uint64_t entry = 0;
     bool ok = up != NULL && elf_load_segments(img, len, &eh, up, &entry);
@@ -499,6 +536,7 @@ static proc_t *proc_build(const uint8_t *img, size_t len, int argc, const char *
     uint64_t sp = 0;
     ok = ok && build_argv(argc, argv, &p->env, &sp);
     vmm_switch_as(&builder_as);
+    thread_preempt_enable();
     if (!ok) {
         free_user_pages(up);
         vmm_destroy_as(p->as_obj);
@@ -533,11 +571,19 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
     }
     proc_runtime_init();
     int64_t err = -1;
+    /* The setup below saves the caller's state into locals and loads the child's into the
+     * globals; a thread switch half way would mix the two. It ends where the child (whose
+     * process is marked active, so the timer will not switch away from it) starts running. */
+    thread_preempt_disable();
     proc_t *p = proc_build(img, len, argc, argv, envc, envp, &err);
-    if (p == NULL) return err;
+    if (p == NULL) {
+        thread_preempt_enable();
+        return err;
+    }
     env_block_t *caller_env = kmalloc(sizeof(*caller_env));
     if (caller_env == NULL) {
         proc_discard(p);
+        thread_preempt_enable();
         return -1;
     }
 
@@ -569,6 +615,7 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
     thread_set_user_data(self, p);   /* from here a thread switch saves and restores the child */
     arch_fpu_reset();
     g_spawn_depth++;
+    thread_preempt_enable();         /* the child is active now: the timer leaves it alone */
     int64_t status = (int64_t)usermode_run(p->entry, p->sp, p->save,
                                            gdt_user_code_selector(),
                                            gdt_user_data_selector());
@@ -761,16 +808,19 @@ int64_t usermode_run_test(void) {
     vmm_as_t *as = vmm_create_as();
     if (as == NULL) return -1;
 
+    thread_preempt_disable();   /* see proc_build: no thread change while inside the new address space */
     vmm_switch_as(as);
     bool mapped = vmm_map(USER_CODE_VA, (uint64_t)code, VMM_PRESENT | VMM_USER)
                && vmm_map(USER_STACK_VA, (uint64_t)stack,
                           VMM_PRESENT | VMM_WRITE | VMM_USER | VMM_NX);
     if (!mapped) {
         vmm_switch_as(&g_kernel_as);
+        thread_preempt_enable();
         return -1;
     }
 
     g_active = true;
+    thread_preempt_enable();
     int64_t status = (int64_t)usermode_run(USER_CODE_VA, USER_STACK_VA + 4096u, g_save,
                                            gdt_user_code_selector(),
                                            gdt_user_data_selector());

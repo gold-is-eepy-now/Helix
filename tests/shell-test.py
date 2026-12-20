@@ -964,6 +964,32 @@ def main():
         live_objects_equal("objtest leaves no objects behind", input_objects)
 
         # M8: channel timeouts and wake-ups (the sleeping sender is woken by a tick).
+        # --- ring-3 faults are contained: the process dies, the kernel and its neighbours do not ---
+        ser.send("faulttest\n")
+        for label in ["a healthy neighbour process starts",
+                      "write to address 0 ends the process (page fault)",
+                      "null: died where the program caused it",
+                      "read of a kernel address ends the process (page fault)",
+                      "kernelread: died where the program caused it",
+                      "an invalid instruction ends the process (#UD)",
+                      "ud2: died where the program caused it",
+                      "a privileged instruction ends the process (#GP)",
+                      "hlt: died where the program caused it",
+                      "port I/O from ring 3 ends the process (#GP)",
+                      "io: died where the program caused it",
+                      "division by zero ends the process (#DE)",
+                      "div0: died where the program caused it",
+                      "running off the stack ends the process (page fault)",
+                      "stack: died where the program caused it",
+                      "the healthy neighbour finished normally despite the crashes",
+                      "a new process runs normally after the crashes",
+                      "crashed processes freed their pages (no frame growth)",
+                      "crashed processes leaked no heap or objects",
+                      "the kernel heap is intact",
+                      "no process is left marked as running"]:
+            check("faulttest: " + label, label + ": ok", 120)
+        check("faulttest: PASS", "faulttest: PASS", 120)
+
         # --- object list, reference counts and a shared handle table under real preemption ---
         ser.send("objstress\n")
         for label in ["the workers were really preempted (at least 20 switches)",

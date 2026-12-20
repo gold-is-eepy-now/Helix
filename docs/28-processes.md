@@ -64,6 +64,36 @@ is. `objstress` result with `-DOBJECT_RACE_PROBE` (reference-count update widene
 masks it fails on handle slots, the reference count and destruction (515 preemptions); with them it
 passes (719 preemptions), all under QEMU/TCG.
 
+### Ring-3 faults (0.5.104)
+
+Before 0.5.104 every CPU exception was a kernel panic, including one raised by a ring-3 process: a
+user program that wrote through a NULL pointer stopped the whole machine. `isr_handler` now checks
+the RPL in the pushed CS: an exception from ring 3 while a process is running calls
+`usermode_fault`, which logs one line (`[proc] killed by CPU exception N at rip=... cr2=...`) and
+takes the ordinary exit path with status `USERMODE_FAULT_STATUS_BASE (0x1000) + vector`. That path
+unwinds to `launch()`/`proc_finish`, which frees the address space, pages and handles. A ring-0
+exception, or one with no process running, still panics (it is a kernel bug).
+
+`faulttest` (`/bin/faultprog`) checks page faults (NULL, kernel address, stack overflow), #UD, #GP
+(privileged instruction, port I/O) and #DE, each next to a healthy neighbour: the right status, the
+right fault address, the neighbour finishing normally, a new process running afterwards, and no
+growth in frames, heap or objects (2156 frames before and after). Not covered: a process that never
+faults but spins forever (ring-3 is not preempted), double faults, faults inside a system call on
+the process's behalf, and machine checks.
+
+Turning on kernel preemption exposed a worse bug, fixed in the same change. The loader
+(`proc_build`, the setup half of `launch`, `usermode_run_test`) switches into the new process's
+address space on whatever thread called it. `proc_switch` gives a kernel thread (no process) the
+kernel's address space whenever it is switched back in, so a timer tick during the load left the
+rest of it running on the wrong address space: the new process came out with pages missing (it died
+fetching its first instruction) and user pages were written into the kernel's own page tables.
+`thread_preempt_disable/enable` (a counter; the timer still counts time and wakes sleepers but does
+not switch) now brackets those sections. Evidence under QEMU/TCG: a normal build hit it only now
+and then, so `-DPROC_RACE_PROBE` makes the loader spin for several ticks inside the window. With the
+probe and without the guard every spawned process dies at its entry point and `faulttest` fails;
+with the guard it passes. Turning the ring-3 handling off (scratch build) makes the first crash a
+kernel panic.
+
 ### Thread lifecycle (0.5.102)
 
 A thread cannot free the stack it runs on, so ending a thread only marks it DONE and parks it

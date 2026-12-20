@@ -141,6 +141,11 @@ void thread_finish_current(void);
 /* Same as thread_finish_current; never returns. */
 void thread_exit_current(void);
 
+/* Stop the timer from switching away from the current thread until the matching enable. Nests.
+ * The code between must not block or yield, and should be short. Does not mask interrupts. */
+void thread_preempt_disable(void);
+void thread_preempt_enable(void);
+
 /* Timer-driven thread switches since boot. Tests use it to confirm preemption really happened. */
 uint64_t thread_preempt_count(void);
 

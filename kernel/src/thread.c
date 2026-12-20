@@ -18,6 +18,7 @@
  */
 #include "thread.h"
 #include "irqlock.h"
+#include "kstring.h"
 #include "klog.h"
 #include "usermode.h"
 #include "gdt.h"
@@ -92,6 +93,10 @@ static uint64_t g_preempts; /* timer-driven switches since boot (for tests) */
  * kernel thread from ring-3 code. (It used to compare against 0x08, which never matched, so
  * kernel threads were never preempted.) */
 static uint16_t g_kernel_cs;
+/* While non-zero the timer still counts time and wakes sleepers but does not switch threads.
+ * For code that must not change threads half way through setting up state that only the
+ * running thread owns (for example, a thread working inside another process's address space). */
+static volatile uint32_t g_no_preempt;
 static thread_switch_hook_t g_switch_hook;
 
 /* The next READY thread after `cur` in round-robin order, or NULL if none is READY.
@@ -370,7 +375,7 @@ void thread_tick(void) {
      * address space and kernel stack are global state; switching away and
      * back in the middle of a process corrupts them). Keep the quantum, retry
      * on the next tick. */
-    if (g_interrupt_frame[18] != g_kernel_cs || usermode_is_active()) return;
+    if (g_no_preempt != 0 || g_interrupt_frame[18] != g_kernel_cs || usermode_is_active()) return;
 
     thread_t *next = rr_next_ready(cur);
     if (next == NULL) return;
@@ -507,6 +512,9 @@ void thread_receiver_main(void) {
         thread_yield();
     }
 }
+
+void thread_preempt_disable(void) { g_no_preempt++; }
+void thread_preempt_enable(void) { if (g_no_preempt != 0) g_no_preempt--; }
 
 uint64_t thread_preempt_count(void) {
     return g_preempts;

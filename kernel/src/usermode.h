@@ -66,6 +66,19 @@ int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv
  * already waiting on. */
 int64_t usermode_wait(uint32_t pid);
 
+/* A process that dies of a CPU exception exits with this status plus the vector number
+ * (page fault 14 -> 0x100E). No normal exit status is this large. */
+#define USERMODE_FAULT_STATUS_BASE 0x1000
+
+/* Called by the exception handler when ring-3 code raises a CPU exception: logs it and ends the
+ * running process as if it had called exit(USERMODE_FAULT_STATUS_BASE + vector). Does not
+ * return. Only call it when usermode_is_active() and the faulting CS was ring 3. */
+void usermode_fault(uint64_t vector, uint64_t rip, uint64_t error_code, uint64_t cr2)
+    __attribute__((noreturn));
+
+/* The vector and CR2 of the most recent process killed by usermode_fault (for tests). */
+void usermode_last_fault(uint64_t *vector, uint64_t *cr2);
+
 /* Reset the environment that boot-time programs (init, the kernel shell's
  * `exec`) start with: PATH and HOME. */
 void usermode_env_reset(void);

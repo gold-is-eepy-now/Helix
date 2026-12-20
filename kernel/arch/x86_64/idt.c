@@ -14,6 +14,7 @@
 #include "console.h"
 #include "io.h"
 #include "panic.h"
+#include "usermode.h"
 #include "pic.h"
 #include "pit.h"
 #include "thread.h"
@@ -146,6 +147,13 @@ void isr_handler(registers_t *regs) {
             g_expected_fault_error = regs->error_code;
             regs->rip = g_fault_recovery_rip;
             return;
+        }
+        /* Ring-3 code did it (RPL 3 in the pushed CS) while a process is running: that is the
+         * process's fault, not the kernel's. End the process and carry on. A ring-0 exception, or
+         * one with no process running, is a kernel bug and still panics below. */
+        if ((regs->cs & 3u) == 3u && usermode_is_active()) {
+            usermode_fault(regs->vector, regs->rip, regs->error_code,
+                           regs->vector == 14 ? read_cr2() : 0);
         }
         klog_event(KLOG_EXC, "exception %llu rip=%p cs=%p err=%p cr2=%p",
                    (unsigned long long)regs->vector, (uintptr_t)regs->rip,

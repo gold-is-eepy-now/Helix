@@ -811,6 +811,86 @@ static void cmd_objstress(int argc, char **argv) {
     console_write(ok ? "objstress: PASS\n" : "objstress: FAIL\n");
 }
 
+/* faulttest: ring-3 processes that crash must cost only themselves. Each mode of /bin/faultprog
+ * raises a different CPU exception; the kernel has to end just that process with
+ * USERMODE_FAULT_STATUS_BASE + vector, keep a healthy neighbour running, free the process's
+ * pages, and stay usable. (Before 0.5.104 any exception from ring 3 panicked the kernel.) */
+static int64_t faulttest_run(const char *mode) {
+    const char *argv[3] = { "/bin/faultprog", mode, NULL };
+    int64_t pid = usermode_spawn_async("/bin/faultprog", 2, argv, -1, NULL, 0, 0);
+    return pid > 0 ? usermode_wait((uint32_t)pid) : -1;
+}
+
+static void cmd_faulttest(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("Ring-3 fault isolation self-test\n");
+    static const struct { const char *mode; int64_t status; const char *what; const char *loc; } cases[] = {
+        { "null",       USERMODE_FAULT_STATUS_BASE + 14, "write to address 0 ends the process (page fault)", "null: died where the program caused it" },
+        { "kernelread", USERMODE_FAULT_STATUS_BASE + 14, "read of a kernel address ends the process (page fault)", "kernelread: died where the program caused it" },
+        { "ud2",        USERMODE_FAULT_STATUS_BASE + 6,  "an invalid instruction ends the process (#UD)", "ud2: died where the program caused it" },
+        { "hlt",        USERMODE_FAULT_STATUS_BASE + 13, "a privileged instruction ends the process (#GP)", "hlt: died where the program caused it" },
+        { "io",         USERMODE_FAULT_STATUS_BASE + 13, "port I/O from ring 3 ends the process (#GP)", "io: died where the program caused it" },
+        { "div0",       USERMODE_FAULT_STATUS_BASE + 0,  "division by zero ends the process (#DE)", "div0: died where the program caused it" },
+        { "stack",      USERMODE_FAULT_STATUS_BASE + 14, "running off the stack ends the process (page fault)", "stack: died where the program caused it" },
+    };
+    const int ncases = (int)(sizeof(cases) / sizeof(cases[0]));
+    bool ok = true;
+
+    /* Warm-up round, shaped like the measured one (a healthy process alongside, so two threads
+     * exist at once): fills the thread pool so the measured round compares like with like. */
+    {
+        const char *wargv[3] = { "/bin/faultprog", "survive", NULL };
+        int64_t w = usermode_spawn_async("/bin/faultprog", 2, wargv, -1, NULL, 0, 0);
+        for (int i = 0; i < ncases; i++) (void)faulttest_run(cases[i].mode);
+        if (w > 0) (void)usermode_wait((uint32_t)w);
+    }
+    thread_reap();
+
+    uint64_t frames0 = pmm_allocated_frames();
+    uint64_t heap0 = heap_used_bytes();
+    uint64_t objects0 = object_count();
+
+    /* A healthy process runs for ~400 ms while the faulting ones come and go. */
+    const char *sargv[3] = { "/bin/faultprog", "survive", NULL };
+    int64_t survivor = usermode_spawn_async("/bin/faultprog", 2, sargv, -1, NULL, 0, 0);
+    ok &= ipctest_check(survivor > 0, "a healthy neighbour process starts");
+
+    for (int i = 0; i < ncases; i++) {
+        int64_t status = faulttest_run(cases[i].mode);
+        if (status != cases[i].status) {
+            kprintf("  %s: exit status %lld, expected %lld\n", cases[i].mode,
+                    (long long)status, (long long)cases[i].status);
+        }
+        ok &= ipctest_check(status == cases[i].status, cases[i].what);
+
+        /* It must have died where the program put it, not somewhere else: a process whose
+         * address space was damaged while it was being built dies at the wrong address. */
+        uint64_t vec, cr2;
+        usermode_last_fault(&vec, &cr2);
+        bool where = vec + USERMODE_FAULT_STATUS_BASE == (uint64_t)cases[i].status;
+        if (strcmp(cases[i].mode, "null") == 0) where &= cr2 == 0;
+        if (strcmp(cases[i].mode, "kernelread") == 0) where &= cr2 == 0xFFFFFFFF80000000ULL;
+        if (strcmp(cases[i].mode, "stack") == 0) where &= cr2 < 0x800000ULL && cr2 >= 0x700000ULL;
+        if (!where) kprintf("  %s: vector %llu cr2 %p\n", cases[i].mode, (unsigned long long)vec, (uintptr_t)cr2);
+        ok &= ipctest_check(where, cases[i].loc);
+    }
+
+    int64_t sstatus = survivor > 0 ? usermode_wait((uint32_t)survivor) : -1;
+    ok &= ipctest_check(sstatus == 0, "the healthy neighbour finished normally despite the crashes");
+    ok &= ipctest_check(faulttest_run("ok") == 0, "a new process runs normally after the crashes");
+    thread_reap();
+    kprintf("  frames allocated: %llu before, %llu after\n", (unsigned long long)frames0,
+            (unsigned long long)pmm_allocated_frames());
+    ok &= ipctest_check(pmm_allocated_frames() <= frames0 + 2,
+                        "crashed processes freed their pages (no frame growth)");
+    ok &= ipctest_check(heap_used_bytes() <= heap0 + 4096 && object_count() == objects0,
+                        "crashed processes leaked no heap or objects");
+    ok &= ipctest_check(heap_check() == 0, "the kernel heap is intact");
+    ok &= ipctest_check(!usermode_is_active(), "no process is left marked as running");
+    console_write(ok ? "faulttest: PASS\n" : "faulttest: FAIL\n");
+}
+
 static void cmd_captest(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -3430,6 +3510,7 @@ const command_t helix_commands[] = {
     {"captest", "exercise capability rights and revocation", cmd_captest},
     {"ipctest", "channel timeouts and wake-ups self-test", cmd_ipctest},
     {"threadtest", "thread lifecycle: finished threads are reaped and their stacks recycled", cmd_threadtest},
+    {"faulttest", "ring-3 processes that crash are contained (page fault, #UD, #GP, #DE, stack)", cmd_faulttest},
     {"objstress", "object/handle stress test with preempting threads", cmd_objstress},
     {"heaptest", "kernel heap stress test with preempting threads", cmd_heaptest},
     {"ticks",   "show the PIT timer tick count",         cmd_ticks},
