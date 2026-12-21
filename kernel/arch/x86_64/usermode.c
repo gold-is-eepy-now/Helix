@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "authority.h"
 #include "console.h"
 #include "panic.h"
 #include "fpu.h"
@@ -420,6 +421,7 @@ typedef struct proc {
     env_block_t env;
     ufile_state_t fds;
     handle_table_t handles;
+    uint64_t authority;         /* AUTH_* bits; inherited from the creator, only ever narrowed */
 
     uint64_t entry;             /* where it begins, for a process that has not run yet */
     uint64_t sp;
@@ -479,6 +481,18 @@ static void proc_switch(thread_t *prev, thread_t *next) {
     }
 }
 
+/* Helix glue: the mask lives in proc_t, and thread_user_data() is the running process for both
+ * launch() (execve) and async processes. Kernel threads hold everything. */
+uint64_t usermode_authority(void) {
+    proc_t *p = thread_user_data(thread_current());
+    return p != NULL ? p->authority : AUTH_ALL;
+}
+
+void usermode_set_authority(uint64_t mask) {
+    proc_t *p = thread_user_data(thread_current());
+    if (p != NULL) p->authority = mask;
+}
+
 static void proc_runtime_init(void) {
     if (!g_kernel_as_valid && thread_user_data(thread_current()) == NULL) {
         g_kernel_as = *vmm_current_as();
@@ -512,6 +526,7 @@ static proc_t *proc_build(const uint8_t *img, size_t len, int argc, const char *
     } else {
         p->env = g_env;             /* the child inherits the caller's environment */
     }
+    p->authority = usermode_authority();   /* the child holds no more than its creator */
     p->as_obj = vmm_create_as();
     if (p->as_obj == NULL) {
         kfree(p);

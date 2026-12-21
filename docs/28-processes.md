@@ -64,6 +64,10 @@ is. `objstress` result with `-DOBJECT_RACE_PROBE` (reference-count update widene
 masks it fails on handle slots, the reference count and destruction (515 preemptions); with them it
 passes (719 preemptions), all under QEMU/TCG.
 
+### Authority mask (0.5.105)
+
+Ring-3 processes carry a pledge-style authority mask; see docs/37-syscall-audit.md.
+
 ### Ring-3 faults (0.5.104)
 
 Before 0.5.104 every CPU exception was a kernel panic, including one raised by a ring-3 process: a

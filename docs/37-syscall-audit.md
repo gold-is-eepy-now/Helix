@@ -1,7 +1,9 @@
 # 37. Ring-3 syscall authority audit (0.5.105)
 
-Status: **audit only, read from the source. No code was changed and nothing was
-run to produce this document.** Findings below come from reading
+Status: the audit (sections 1-4) was read from the source. **Update 0.5.105:** an
+authority mask now gates the file, network, input, spawn and `OBJECT_COUNT`
+calls; see "Implemented in 0.5.105" at the end. The tables below describe the
+state **before** that change. Findings below come from reading
 `kernel/src/syscall.c`, `syscall_fs.c`, `syscall_net.c` and `ufile.c`. A row
 that says "no check" means no check was found in those files; it is not a
 claim that nothing else stops the call.
@@ -87,7 +89,30 @@ as is. The mask could be inherited implicitly (child = parent, narrowed by an
 explicit new call) to avoid changing the existing ABI. That design is not
 decided; no syscall number may change silently.
 
-## Not done
+## Implemented in 0.5.105 (QEMU/TCG only, no /dev/kvm)
 
-No fix is implemented, so none of the gaps above has a test. Nothing here was
-run on hardware or under QEMU.
+Source: OpenBSD `pledge(2)` (ISC; `kern_pledge.c`, `pledge.h`), adapted as a design
+and its "only permit reductions" rule. Attribution and licence text are in
+`third-party/NOTICE` and the header of `kernel/src/authority.h`. Helix glue (mine,
+not from OpenBSD): the bit set, the dispatcher table, the denial counter and
+`SYS_PLEDGE`.
+
+- `proc_t` holds an `authority` mask (`AUTH_RPATH`, `WPATH`, `CPATH`, `INET`,
+  `INPUT`, `PROC`, `INFO`). A new process gets its creator's mask; kernel
+  threads hold all bits.
+- `syscall_dispatch` checks one table (`authority_needed`) before any handler;
+  `SYS_OPEN` is checked in its handler because the flags decide read or write.
+- New call `SYS_PLEDGE` (47, appended; no existing number changed): keep only
+  the given bits. A request for a bit the process lacks fails and changes nothing.
+- Tested by the kernel shell `authtest` and `/bin/authtest`: calls that work
+  before narrowing fail after; widening is refused; a child starts narrowed; the
+  kernel counted exactly eight refusals. A scratch build with the check forced
+  open fails the test, so the test can detect the bug.
+
+**What this does not do.** Every process still starts with all bits. `/bin/init`,
+`/bin/sh` and every program they start are still unrestricted, so no shipped
+program is confined yet and `/etc/users` is still readable and writable by default.
+The mask is a mechanism; a policy that applies it is the next step. It is path
+independent (a process with `RPATH` can read any file), `WAIT` is still not limited
+to children, `DEBUG_WRITE` is still ungated, and the mask is a stopgap for
+handle-based capabilities. Not run on hardware.

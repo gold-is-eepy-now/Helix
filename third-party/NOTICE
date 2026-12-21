@@ -1,0 +1,34 @@
+Third-party code and designs used by Helix
+==========================================
+
+Each entry names the source, authors, licence and which Helix files carry it. Check the
+licence text at the source before importing more. Helix itself has no top-level LICENSE file yet.
+
+--------------------------------------------------------------------------------
+OpenBSD pledge(2)  (design and the "only permit reductions" rule, not verbatim code)
+  Source:   https://github.com/openbsd/src  (sys/kern/kern_pledge.c, sys/sys/pledge.h)
+  Authors:  Nicholas Marriott <nicm@openbsd.org>, Theo de Raadt <deraadt@openbsd.org>
+  Licence:  ISC
+  Used in:  kernel/src/authority.h (bit names and the reduction test), kernel/src/syscall.c
+            (SYS_PLEDGE handler, which applies that test)
+  Helix glue, not from OpenBSD: the bit set, the dispatcher table, the denial counter,
+            kernel/src/authority.c, SYS_PLEDGE's number and the user-side wrapper.
+
+  Copyright (c) 2015 Nicholas Marriott <nicm@openbsd.org>
+  Copyright (c) 2015 Theo de Raadt <deraadt@openbsd.org>
+
+  Permission to use, copy, modify, and distribute this software for any
+  purpose with or without fee is hereby granted, provided that the above
+  copyright notice and this permission notice appear in all copies.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+--------------------------------------------------------------------------------
+openlibm (third-party/openlibm) and doomgeneric (third-party/doomgeneric) keep their own
+licence files in their directories.

@@ -66,6 +66,8 @@ extern const uint8_t user_blob_shmchild_start[];
 extern const uint8_t user_blob_shmchild_end[];
 extern const uint8_t user_blob_faultprog_start[];
 extern const uint8_t user_blob_faultprog_end[];
+extern const uint8_t user_blob_authtest_start[];
+extern const uint8_t user_blob_authtest_end[];
 
 static const userprog_t g_progs[] = {
     { "sh",   "/bin/sh",   user_blob_sh_start,   user_blob_sh_end },
@@ -99,6 +101,7 @@ static const userprog_t g_progs[] = {
     { "shmtest", "/bin/shmtest", user_blob_shmtest_start, user_blob_shmtest_end },
     { "shmchild", "/bin/shmchild", user_blob_shmchild_start, user_blob_shmchild_end },
     { "faultprog", "/bin/faultprog", user_blob_faultprog_start, user_blob_faultprog_end },
+    { "authtest", "/bin/authtest", user_blob_authtest_start, user_blob_authtest_end },
 };
 
 #define PROG_COUNT (sizeof(g_progs) / sizeof(g_progs[0]))

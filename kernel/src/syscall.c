@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "authority.h"
 #include "console.h"
 #include "heap.h"
 #include "input.h"
@@ -81,6 +82,7 @@ static uint64_t handle_brk(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
 static uint64_t handle_execve(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_debug_write(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_open(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_pledge(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_fd_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_lseek(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 
@@ -109,6 +111,7 @@ void syscall_init(void) {
     syscall_table[SYSCALL_DEVICE_MAP]   = handle_device_map;
     syscall_table[SYSCALL_DEVICE_INFO]  = handle_device_info;
     syscall_table[SYSCALL_SHM_CREATE]   = handle_shm_create;
+    syscall_table[SYSCALL_PLEDGE]       = handle_pledge;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -419,10 +422,28 @@ static uint64_t handle_write(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
     return total;
 }
 
+/* SYS_PLEDGE(mask): keep only the AUTH_* bits in mask. Fails, changing nothing, if mask holds a bit
+ * the process does not have (the reduction rule from OpenBSD's pledge; see authority.h). */
+static uint64_t handle_pledge(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    uint64_t out;
+    if (!authority_narrow(usermode_authority(), a1, &out)) return UINT64_MAX;
+    usermode_set_authority(out);
+    return 0;
+}
+
 /* open(path, flags): path is a NUL-terminated absolute path in user memory.
  * Returns a descriptor, or -1. */
 static uint64_t handle_open(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    /* Helix glue: which authority the flags need (pledge's rpath / wpath split). */
+    uint64_t need = AUTH_RPATH;
+    if (a2 & (UFILE_O_WRONLY | UFILE_O_RDWR | UFILE_O_CREAT | UFILE_O_TRUNC)) need = AUTH_WPATH;
+    if (a2 & UFILE_O_RDWR) need |= AUTH_RPATH;
+    if (!authority_allows(usermode_authority(), need)) {
+        authority_note_denial();
+        return UINT64_MAX;
+    }
     char path[256];
     if (!usermem_copy_str(path, sizeof(path), a1)) return UINT64_MAX;
     int64_t fd = ufile_open(path, a2);
@@ -662,6 +683,22 @@ static uint64_t handle_device_info(uint64_t a1, uint64_t a2, uint64_t a3, uint64
     return 0;
 }
 
+/* Helix glue: the authority each call needs, checked once for all of them in syscall_dispatch.
+ * 0 means no ambient authority is involved. SYSCALL_OPEN is checked in handle_open because the
+ * flags decide. Calls not listed here are guarded by handle rights or refused (docs/37). */
+static uint64_t authority_needed(uint64_t nr) {
+    switch (nr) {
+    case SYSCALL_STAT: case SYSCALL_LISTDIR:                    return AUTH_RPATH;
+    case SYSCALL_TRUNCATE:                                      return AUTH_WPATH;
+    case SYSCALL_MKDIR: case SYSCALL_UNLINK: case SYSCALL_RMDIR: return AUTH_CPATH;
+    case SYSCALL_NET_PING: case SYSCALL_NET_RESOLVE:            return AUTH_INET;
+    case SYSCALL_READ_INPUT:                                    return AUTH_INPUT;
+    case SYSCALL_SPAWN: case SYSCALL_EXECVE: case SYSCALL_WAIT: return AUTH_PROC;
+    case SYSCALL_OBJECT_COUNT:                                  return AUTH_INFO;
+    default:                                                    return 0;
+    }
+}
+
 void syscall_dispatch(registers_t *regs) {
     uint64_t syscall_num = regs->rax;
     
@@ -684,6 +721,14 @@ void syscall_dispatch(registers_t *regs) {
         return;
     }
     
+    uint64_t need = authority_needed(syscall_num);
+    if (need != 0 && !authority_allows(usermode_authority(), need)) {
+        authority_note_denial();
+        regs->rax = UINT64_MAX;
+        klog_event(KLOG_SYSCALL, "nr=%llu denied (authority)", (unsigned long long)syscall_num);
+        return;
+    }
+
     /* Call the handler with the 7-argument ABI signature. The user passed
      * arguments in rdi, rsi, rdx, r10, r8, r9; we forward them in that order.
      * The seventh argument is unused by all handlers. */

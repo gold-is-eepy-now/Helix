@@ -95,6 +95,11 @@ bool usermode_hold_object(object_t *object);
 /* True while a user program is running (its exit syscall unwinds to the launcher). */
 bool usermode_is_active(void);
 
+/* The authority mask (authority.h) of the process running on this thread; AUTH_ALL when no
+ * process is (kernel threads). A new process starts with its creator's mask. */
+uint64_t usermode_authority(void);
+void usermode_set_authority(uint64_t mask);
+
 /* Called by the exit syscall: unwind back to usermode_run_test. Does not return. */
 void usermode_exit(uint64_t status);
 

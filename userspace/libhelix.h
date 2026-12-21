@@ -96,6 +96,7 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_WAIT               43   /* wait(pid) -> exit status */
 #define SYS_DEVICE_MAP         44   /* device_map(handle, va, pages, writable) -> 0 or -1 */
 #define SYS_DEVICE_INFO        45   /* device_info(handle, out[2]) -> 0 or -1; needs INSPECT */
+#define SYS_PLEDGE             47   /* pledge(mask) -> 0 or -1: keep only the AUTH_* bits in mask; never widens */
 #define SYS_SHM_CREATE         46   /* shm_create(pages) -> handle, or -1 */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
@@ -178,6 +179,22 @@ void *helix_object_lookup(uint64_t object_id);
 bool helix_object_retain(void *object);
 void helix_object_release(void *object);
 uint64_t helix_object_count(void);
+
+/* Authority mask (kernel/src/authority.h, adapted from OpenBSD pledge). A process may give up
+ * bits and never get them back; children start with the caller's mask. Values mirror
+ * authority.h. See docs/37-syscall-audit.md. */
+#define HELIX_AUTH_RPATH 0x01ULL
+#define HELIX_AUTH_WPATH 0x02ULL
+#define HELIX_AUTH_CPATH 0x04ULL
+#define HELIX_AUTH_INET  0x08ULL
+#define HELIX_AUTH_INPUT 0x10ULL
+#define HELIX_AUTH_PROC  0x20ULL
+#define HELIX_AUTH_INFO  0x40ULL
+#define HELIX_AUTH_ALL   0x7fULL
+static inline int helix_pledge(uint64_t keep)
+{
+    return helix_syscall(SYS_PLEDGE, keep, 0, 0, 0, 0, 0, 0) == UINT64_MAX ? -1 : 0;
+}
 
 /* Process control. */
 __attribute__((noreturn)) void helix_exit(int status);

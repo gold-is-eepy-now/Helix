@@ -66,6 +66,7 @@
 #include "ext4.h"
 #include "shell.h"
 #include "usb_host.h"
+#include "authority.h"
 #include "usermode.h"
 #include "t2.h"
 
@@ -819,6 +820,26 @@ static int64_t faulttest_run(const char *mode) {
     const char *argv[3] = { "/bin/faultprog", mode, NULL };
     int64_t pid = usermode_spawn_async("/bin/faultprog", 2, argv, -1, NULL, 0, 0);
     return pid > 0 ? usermode_wait((uint32_t)pid) : -1;
+}
+
+/* authtest: the per-process authority mask (kernel/src/authority.h, docs/37). /bin/authtest drops
+ * write, create, network, input, info and spawn authority step by step and checks what it can see
+ * from ring 3; this command counts the kernel's denials, because from ring 3 a refused call and an
+ * empty result look the same. Eight refusals are expected (listed in authtest.c). */
+static void cmd_authtest(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("Authority mask self-test\n");
+    bool ok = true;
+    uint64_t before = authority_denials();
+    const char *av[2] = { "/bin/authtest", NULL };
+    int64_t pid = usermode_spawn_async("/bin/authtest", 1, av, -1, NULL, 0, 0);
+    int64_t status = pid > 0 ? usermode_wait((uint32_t)pid) : -1;
+    uint64_t denied = authority_denials() - before;
+    ok &= ipctest_check(status == 0, "the program's own checks pass (narrowing, no widening, inheritance)");
+    ok &= ipctest_check(denied == 8, "the kernel refused exactly the eight calls that needed dropped authority");
+    ok &= ipctest_check(usermode_authority() == AUTH_ALL, "a kernel thread still holds every bit");
+    console_write(ok ? "authtest: PASS\n" : "authtest: FAIL\n");
 }
 
 static void cmd_faulttest(int argc, char **argv) {
@@ -3510,6 +3531,7 @@ const command_t helix_commands[] = {
     {"captest", "exercise capability rights and revocation", cmd_captest},
     {"ipctest", "channel timeouts and wake-ups self-test", cmd_ipctest},
     {"threadtest", "thread lifecycle: finished threads are reaped and their stacks recycled", cmd_threadtest},
+    {"authtest", "per-process authority mask: calls refused after pledge, no widening, children inherit", cmd_authtest},
     {"faulttest", "ring-3 processes that crash are contained (page fault, #UD, #GP, #DE, stack)", cmd_faulttest},
     {"objstress", "object/handle stress test with preempting threads", cmd_objstress},
     {"heaptest", "kernel heap stress test with preempting threads", cmd_heaptest},

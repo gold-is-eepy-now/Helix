@@ -990,6 +990,14 @@ def main():
             check("faulttest: " + label, label + ": ok", 120)
         check("faulttest: PASS", "faulttest: PASS", 120)
 
+        # --- the per-process authority mask: calls refused after pledge, no widening, inheritance ---
+        ser.send("authtest\n")
+        for label in ["the program's own checks pass (narrowing, no widening, inheritance)",
+                      "the kernel refused exactly the eight calls that needed dropped authority",
+                      "a kernel thread still holds every bit"]:
+            check("authtest: " + label, label + ": ok", 60)
+        check("authtest: PASS", "authtest: PASS", 60)
+
         # --- object list, reference counts and a shared handle table under real preemption ---
         ser.send("objstress\n")
         for label in ["the workers were really preempted (at least 20 switches)",
