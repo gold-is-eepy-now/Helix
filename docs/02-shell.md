@@ -356,6 +356,7 @@ shows it; typing `myprog arg1 arg2` runs it.
 | `shm [label]` | pages held by shared-memory regions and the allocator's frame count (docs/33) |
 | `objtest` | self-test for object references, handle rights and closing |
 | `captest` | self-test for capability derivation, rights checks and revocation, including denial cases |
+| `zombietest` | process-table reclaim: 24 unwaited `/bin/faultprog` runs all start (a full 16-slot table no longer sticks), the table stays bounded, nothing leaks, a waited process still returns its status and a second wait fails |
 | `authtest` | per-process authority mask: `/bin/authtest` drops write, create, network, input, info and spawn authority step by step; checks narrowing works, widening is refused, a child inherits the narrowed mask, and the kernel counted exactly eight refusals |
 | `faulttest` | ring-3 fault isolation: `/bin/faultprog` crashes in seven ways (write to 0, read of a kernel address, `ud2`, `hlt`, port I/O, divide by zero, running off the stack) next to a healthy neighbour; checks each ends only its own process with status `0x1000 + vector`, at the address it caused, and that pages, heap and objects are not leaked |
 | `objstress` | object/handle stress test: three preempted kernel threads share one object and one handle table; checks exact reference counts, no shared or lost handle slot, and that the object list leaks nothing |

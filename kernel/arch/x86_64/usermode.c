@@ -409,6 +409,7 @@ typedef struct proc {
     bool done;                  /* an async process has exited */
     int64_t status;
     thread_t *waiter;           /* thread blocked in usermode_wait on this process */
+    bool claimed;               /* a usermode_wait owns this record; the zombie reaper leaves it alone */
 
     /* The state proc_switch moves in and out of the globals. */
     vmm_as_t as;
@@ -663,6 +664,7 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
 #define ASYNC_MAX         16u             /* started and not yet waited for */
 
 static proc_t *g_async_procs;
+static bool async_reap_zombie(void);
 static uint32_t g_next_pid = 1;
 static unsigned g_async_count;
 
@@ -699,7 +701,7 @@ static int64_t spawn_async_common(const char *path, int argc, const char *const 
                                   int envc, const char *const *envp,
                                   handle_table_t *from, const handle_t *srcs,
                                   const uint32_t *rights, size_t nhandles) {
-    if (g_async_count >= ASYNC_MAX) return -1;
+    if (g_async_count >= ASYNC_MAX && !async_reap_zombie()) return -1;
     proc_runtime_init();
     uint8_t *img = NULL;
     uint64_t len = 0;
@@ -754,6 +756,43 @@ int64_t usermode_spawn_async_from(const char *path, int argc, const char *const 
     return spawn_async_common(path, argc, argv, -1, NULL, from, srcs, rights, nhandles);
 }
 
+/* Helix glue (no upstream source): there is no parent tracking, so a process nobody waits for
+ * stays in the list, finished, and counts against ASYNC_MAX forever. When the limit is hit,
+ * spawn reclaims the oldest finished process that no wait has claimed. Its exit status is lost
+ * (a later wait on that pid returns -1); that is the price of having no parent links. */
+static proc_t **async_find(uint32_t pid);
+static uint32_t g_zombies_reaped;
+
+static bool async_reap_zombie(void) {
+    proc_t *z = NULL;
+    unsigned long irq = thread_critical_enter();
+    proc_t **oldest = NULL;
+    for (proc_t **pp = &g_async_procs; *pp != NULL; pp = &(*pp)->next) {
+        if ((*pp)->done && !(*pp)->claimed) oldest = pp;   /* newest first, so the last is oldest */
+    }
+    if (oldest != NULL) {
+        z = *oldest;
+        *oldest = z->next;
+        g_async_count--;
+        g_zombies_reaped++;
+    }
+    thread_critical_exit(irq);
+    if (z == NULL) return false;
+    kfree(z);
+    return true;
+}
+
+uint32_t usermode_zombies_reaped(void) { return g_zombies_reaped; }
+unsigned usermode_async_count(void) { return g_async_count; }
+
+bool usermode_is_done(uint32_t pid) {
+    unsigned long irq = thread_critical_enter();
+    proc_t *p = *async_find(pid);
+    bool done = p != NULL && p->done;
+    thread_critical_exit(irq);
+    return done;
+}
+
 static proc_t **async_find(uint32_t pid) {
     proc_t **pp = &g_async_procs;
     while (*pp != NULL && (*pp)->pid != pid) pp = &(*pp)->next;
@@ -761,8 +800,14 @@ static proc_t **async_find(uint32_t pid) {
 }
 
 int64_t usermode_wait(uint32_t pid) {
+    unsigned long claim_irq = thread_critical_enter();
     proc_t *p = *async_find(pid);
-    if (p == NULL || p->waiter != NULL) return -1;
+    if (p == NULL || p->claimed) {
+        thread_critical_exit(claim_irq);
+        return -1;
+    }
+    p->claimed = true;               /* from here the reaper cannot free p under us */
+    thread_critical_exit(claim_irq);
     while (!p->done) {
         p->waiter = thread_current();
         (void)thread_block_until(THREAD_NO_DEADLINE);

@@ -66,6 +66,12 @@ int64_t usermode_spawn_async(const char *path, int argc, const char *const *argv
  * already waiting on. */
 int64_t usermode_wait(uint32_t pid);
 
+/* Zombie handling: when 16 async processes exist, a spawn reclaims the oldest finished one that
+ * nobody has claimed with usermode_wait (its status is lost). */
+uint32_t usermode_zombies_reaped(void);
+unsigned usermode_async_count(void);
+bool usermode_is_done(uint32_t pid);
+
 /* A process that dies of a CPU exception exits with this status plus the vector number
  * (page fault 14 -> 0x100E). No normal exit status is this large. */
 #define USERMODE_FAULT_STATUS_BASE 0x1000

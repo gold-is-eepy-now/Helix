@@ -64,6 +64,17 @@ is. `objstress` result with `-DOBJECT_RACE_PROBE` (reference-count update widene
 masks it fails on handle slots, the reference count and destruction (515 preemptions); with them it
 passes (719 preemptions), all under QEMU/TCG.
 
+### Zombie reclaim (0.5.106)
+
+Async processes are kept in a table of 16 until someone calls wait. Helix has no parent links, so
+a process nobody waits for used to stay there, finished, forever: after 16 unwaited spawns every
+further spawn failed until reboot. Now, when the table is full, spawn reclaims the oldest finished
+process that no wait has claimed (`async_reap_zombie`). **Its exit status is lost** (a later wait on
+that pid returns -1). `usermode_wait` claims its process atomically, so the reaper cannot free a
+record a waiter is using, and a second wait on the same pid now fails. Tested by `zombietest`; a
+scratch build with the reaper disabled fails it. This does not add parent tracking, process groups
+or SIGCHLD-style notification. QEMU/TCG only.
+
 ### Authority mask (0.5.105)
 
 Ring-3 processes carry a pledge-style authority mask; see docs/37-syscall-audit.md.

@@ -990,6 +990,19 @@ def main():
             check("faulttest: " + label, label + ": ok", 120)
         check("faulttest: PASS", "faulttest: PASS", 120)
 
+        # --- unwaited finished processes are reclaimed (the 16-slot table no longer fills for good) ---
+        ser.send("zombietest\n")
+        for label in ["24 unwaited processes all start (the table is not stuck full)",
+                      "the process table stays within its limit",
+                      "finished unwaited processes were reclaimed",
+                      "a process that is waited for still returns its status",
+                      "a second wait on the same pid fails",
+                      "no frame growth after reclaiming",
+                      "no heap or object growth beyond the bounded table",
+                      "the kernel heap is intact"]:
+            check("zombietest: " + label, label + ": ok", 120)
+        check("zombietest: PASS", "zombietest: PASS", 120)
+
         # --- the per-process authority mask: calls refused after pledge, no widening, inheritance ---
         ser.send("authtest\n")
         for label in ["the program's own checks pass (narrowing, no widening, inheritance)",

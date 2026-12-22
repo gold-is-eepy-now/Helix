@@ -842,6 +842,48 @@ static void cmd_authtest(int argc, char **argv) {
     console_write(ok ? "authtest: PASS\n" : "authtest: FAIL\n");
 }
 
+/* zombietest: processes nobody waits for used to fill the 16-slot table for good, so the 17th
+ * spawn failed until reboot. Now spawn reclaims finished, unclaimed processes. 24 unwaited
+ * /bin/faultprog runs go through; the table stays bounded; nothing leaks; a process that IS
+ * waited for still returns its status. */
+static void cmd_zombietest(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("Zombie reclaim self-test\n");
+    bool ok = true;
+    const char *av[3] = { "/bin/faultprog", "ok", NULL };
+    /* One warm-up round, as in faulttest: pooled thread stacks and caches fill once. */
+    for (int i = 0; i < 20; i++) {
+        int64_t pid = usermode_spawn_async("/bin/faultprog", 2, av, -1, NULL, 0, 0);
+        for (int t = 0; pid > 0 && !usermode_is_done((uint32_t)pid) && t < 2000000; t++) thread_yield();
+    }
+    uint64_t frames0 = pmm_allocated_frames();
+    uint64_t heap0 = heap_used_bytes();
+    uint64_t objects0 = object_count();
+    uint32_t reaped0 = usermode_zombies_reaped();
+    bool all_started = true;
+    for (int i = 0; i < 24; i++) {
+        int64_t pid = usermode_spawn_async("/bin/faultprog", 2, av, -1, NULL, 0, 0);
+        if (pid <= 0) { all_started = false; break; }
+        for (int t = 0; !usermode_is_done((uint32_t)pid) && t < 2000000; t++) thread_yield();
+    }
+    ok &= ipctest_check(all_started, "24 unwaited processes all start (the table is not stuck full)");
+    ok &= ipctest_check(usermode_async_count() <= 16, "the process table stays within its limit");
+    ok &= ipctest_check(usermode_zombies_reaped() > reaped0, "finished unwaited processes were reclaimed");
+    int64_t pid = usermode_spawn_async("/bin/faultprog", 2, av, -1, NULL, 0, 0);
+    ok &= ipctest_check(pid > 0 && usermode_wait((uint32_t)pid) == 0, "a process that is waited for still returns its status");
+    ok &= ipctest_check(usermode_wait((uint32_t)pid) == -1, "a second wait on the same pid fails");
+    /* Drain what is left so the leak check compares like with like. */
+    for (int i = 0; i < 20; i++) {
+        int64_t p = usermode_spawn_async("/bin/faultprog", 2, av, -1, NULL, 0, 0);
+        for (int t = 0; p > 0 && !usermode_is_done((uint32_t)p) && t < 2000000; t++) thread_yield();
+    }
+    ok &= ipctest_check(pmm_allocated_frames() <= frames0, "no frame growth after reclaiming");
+    ok &= ipctest_check(heap_used_bytes() <= heap0 + 16u * 4096u && object_count() == objects0, "no heap or object growth beyond the bounded table");
+    ok &= ipctest_check(heap_check() == 0, "the kernel heap is intact");
+    console_write(ok ? "zombietest: PASS\n" : "zombietest: FAIL\n");
+}
+
 static void cmd_faulttest(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -3532,6 +3574,7 @@ const command_t helix_commands[] = {
     {"ipctest", "channel timeouts and wake-ups self-test", cmd_ipctest},
     {"threadtest", "thread lifecycle: finished threads are reaped and their stacks recycled", cmd_threadtest},
     {"authtest", "per-process authority mask: calls refused after pledge, no widening, children inherit", cmd_authtest},
+    {"zombietest", "unwaited finished processes are reclaimed so spawn never sticks at the limit", cmd_zombietest},
     {"faulttest", "ring-3 processes that crash are contained (page fault, #UD, #GP, #DE, stack)", cmd_faulttest},
     {"objstress", "object/handle stress test with preempting threads", cmd_objstress},
     {"heaptest", "kernel heap stress test with preempting threads", cmd_heaptest},
