@@ -38,6 +38,7 @@
 #include "console.h"
 #include "editor.h"
 #include "ext4.h"
+#include "compositor.h"
 #include "fb.h"
 #include "icon_pack.h"
 #include "input.h"
@@ -55,6 +56,7 @@
 #include "net_dns.h"
 #include "net_icmp.h"
 #include "kstring.h"
+#include "heap.h"
 #include "userprogs.h"
 #include "panic.h"
 #include "shell.h"
@@ -78,6 +80,7 @@ typedef struct {
     uint32_t menu_rim, menu_top, menu_bot, menu_strip, menu_hi_top, menu_hi_bot;
     uint32_t menu_hi_text;      /* text on a highlighted Start menu row */
     uint32_t track, thumb_top, thumb_bot;
+    uint8_t glass;              /* alpha of window frames and the taskbar when composited; 0 = solid */
 } theme_t;
 
 /* The light theme is the Win98 and Windows 7 look the desktop had before themes. */
@@ -128,6 +131,7 @@ static const theme_t g_theme_aero_blue = {
     .menu_rim = 0x2B4C7Eu, .menu_top = 0xF6FAFFu, .menu_bot = 0xDDE9F7u, .menu_strip = 0x1B3157u,
     .menu_hi_top = 0xBFDDF8u, .menu_hi_bot = 0x6FA2DAu, .menu_hi_text = 0x10233Du,
     .track = 0xDDE4EEu, .thumb_top = 0xB8D6F2u, .thumb_bot = 0x5F93CFu,
+    .glass = 0xC8u,
 };
 
 /* Helix Aero Dark: the dark glass with blue accents, so it still reads as the Aero family. */
@@ -144,6 +148,7 @@ static const theme_t g_theme_aero_dark = {
     .menu_rim = 0x081A36u, .menu_top = 0x1F2B40u, .menu_bot = 0x18233Au, .menu_strip = 0x0C2A52u,
     .menu_hi_top = 0x3D6AA5u, .menu_hi_bot = 0x2A5490u, .menu_hi_text = 0xEAF3FFu,
     .track = 0x27334Au, .thumb_top = 0x4A6A96u, .thumb_bot = 0x33507Au,
+    .glass = 0xD0u,
 };
 
 /* Helix Classic: flat Windows 9x grey and navy, no gradients. Every top and bottom pair is
@@ -316,6 +321,25 @@ static int g_rs_w, g_rs_h;         /* the size the resize outline shows */
 static int g_last_title_win = -1;  /* a second title-bar click within 500 ms maximises */
 static uint64_t g_last_title_ms;
 static uint32_t c_outline;
+
+/* Composition (compositor.h). When the screen allows it, the desktop does not draw on the
+ * framebuffer: the wallpaper and icons, each window, the taskbar, each menu and the pointer
+ * are drawn into their own off-screen surfaces (layers), and the compositor blends them back
+ * to front into a back buffer and copies only what changed to the screen. g_comp is false
+ * when composition could not start (no 32-bit screen, or no memory for the surfaces); the
+ * desktop then draws straight to the screen as it always did (outline drags, saved pixels
+ * under the arrow). */
+static bool g_comp;
+static comp_layer_t g_l_bg;              /* wallpaper and icons, opaque, the whole screen */
+static comp_layer_t g_l_win[MAX_WIN];    /* one per window slot; surface allocated on first use */
+static comp_layer_t g_l_task;            /* the taskbar */
+static comp_layer_t g_l_menu;            /* the Start menu */
+static comp_layer_t g_l_ctx;             /* the desktop's right-click menu */
+static comp_layer_t g_l_cur;             /* the pointer, always on top */
+#define DRAG_OPACITY 0xD8u               /* a window being dragged is slightly see-through */
+static void comp_render_window(int i);
+static void comp_render_taskbar(void);
+static void comp_render_menus(void);
 
 /* What a pointer poll asks the main loop to do. */
 enum { PTR_NONE, PTR_REDRAW, PTR_EXIT };
@@ -1754,7 +1778,7 @@ static void settings_draw(uint32_t cx, uint32_t cy, uint32_t cw, uint32_t ch) {
 static void draw_window(const window_t *w, bool focused) {
     /* Shadow: two dark offset boxes under the window. They are solid, not blurred, because the
      * framebuffer has no backbuffer to blur from. A maximised window casts none. */
-    if (!w->maximised) {
+    if (!w->maximised && !g_comp) {     /* composited windows get a soft shadow instead */
         fill_box(w->x + 1, w->y + 2, w->w + 2, w->h + 2, 6, 0x1E2B3Cu, 0x1E2B3Cu, false);
         fill_box(w->x + 3, w->y + 5, w->w + 2, w->h + 2, 6, 0x0B1424u, 0x0B1424u, false);
     }
@@ -2137,6 +2161,7 @@ static void draw_cursor(void) {
 
 /* Put back the picture under the arrow, if it is on screen. */
 static void cursor_restore(void) {
+    if (g_comp) return;                 /* the pointer is a layer: nothing to put back */
     if (!g_cur_shown) return;
     for (uint32_t r = 0; r < CURSOR_H; r++) {
         for (uint32_t c = 0; c < CURSOR_W; c++) {
@@ -2149,6 +2174,13 @@ static void cursor_restore(void) {
 
 /* Save the picture under the arrow at (g_mx, g_my), then draw the arrow. */
 static void cursor_show(void) {
+    if (g_comp) {                       /* move the pointer layer: its old and new place change */
+        comp_damage_layer(&g_l_cur);
+        g_l_cur.x = g_mx;
+        g_l_cur.y = g_my;
+        comp_damage_layer(&g_l_cur);
+        return;
+    }
     g_cur_x = g_mx;
     g_cur_y = g_my;
     for (uint32_t r = 0; r < CURSOR_H; r++) {
@@ -2192,7 +2224,7 @@ static void drag_move(int nx, int ny) {
     window_t *w = &g_win[g_drag];
     uint32_t sw = fb_width(), sh = fb_height();
     cursor_restore();                           /* the arrow's saved pixels must not hold the outline */
-    if (g_outline_shown) outline_xor(g_out_x, g_out_y, w->w, w->h);
+    if (g_outline_shown && !g_comp) outline_xor(g_out_x, g_out_y, w->w, w->h);
     int wx = nx - g_drag_dx;
     int wy = ny - g_drag_dy;
     int max_x = (int)sw - (int)w->w;
@@ -2203,8 +2235,20 @@ static void drag_move(int nx, int ny) {
     if (wy > max_y) wy = max_y;
     g_out_x = wx;
     g_out_y = wy;
-    outline_xor(g_out_x, g_out_y, w->w, w->h);
-    g_outline_shown = true;
+    if (g_comp) {
+        /* Composited: the window itself moves. Its pixels are already in its surface, so a move
+         * repaints only the old and the new place (shadow included), and nothing is redrawn. */
+        comp_layer_t *l = &g_l_win[g_drag];
+        comp_damage_layer(l);
+        w->x = (uint32_t)wx;
+        w->y = (uint32_t)wy;
+        l->x = wx;
+        l->y = wy;
+        comp_damage_layer(l);
+    } else {
+        outline_xor(g_out_x, g_out_y, w->w, w->h);
+        g_outline_shown = true;
+    }
     g_mx = nx;
     g_my = ny;
     cursor_show();
@@ -2216,7 +2260,7 @@ static void drag_move(int nx, int ny) {
 static void resize_move(int nx, int ny) {
     uint32_t sw = fb_width(), sh = fb_height();
     cursor_restore();
-    if (g_outline_shown) outline_xor(g_out_x, g_out_y, g_rs_w, g_rs_h);
+    if (g_outline_shown && !g_comp) outline_xor(g_out_x, g_out_y, g_rs_w, g_rs_h);
     int rw = nx - g_out_x + 1;
     int rh = ny - g_out_y + 1;
     int max_w = (int)sw - g_out_x;
@@ -2225,10 +2269,20 @@ static void resize_move(int nx, int ny) {
     if (rh < 120) rh = 120;
     if (rw > max_w) rw = max_w;
     if (rh > max_h) rh = max_h;
+    bool changed = rw != g_rs_w || rh != g_rs_h;
     g_rs_w = rw;
     g_rs_h = rh;
-    outline_xor(g_out_x, g_out_y, g_rs_w, g_rs_h);
-    g_outline_shown = true;
+    if (g_comp) {
+        /* Composited: a live resize. The window is drawn again at the new size. */
+        if (changed && g_win[g_resize].used) {
+            g_win[g_resize].w = (uint32_t)rw;
+            g_win[g_resize].h = (uint32_t)rh;
+            comp_render_window(g_resize);
+        }
+    } else {
+        outline_xor(g_out_x, g_out_y, g_rs_w, g_rs_h);
+        g_outline_shown = true;
+    }
     g_mx = nx;
     g_my = ny;
     cursor_show();
@@ -2261,7 +2315,234 @@ static void focus_window(int i) {
     z_raise(i);
 }
 
+/* ------------------------------------------------------------------ */
+/* Composition: drawing each part of the desktop into its own layer    */
+/* ------------------------------------------------------------------ */
+
+static void layer_reset(comp_layer_t *l) {
+    fb_surface_t keep = l->surf;
+    __builtin_memset(l, 0, sizeof *l);
+    l->surf = keep;
+    l->opacity = 255;
+    l->frame_alpha = 255;
+}
+
+/* Free every surface and go back to drawing on the screen. */
+static void comp_stop(void) {
+    fb_target(NULL, 0, 0);
+    comp_surface_free(&g_l_bg.surf);
+    comp_surface_free(&g_l_task.surf);
+    comp_surface_free(&g_l_menu.surf);
+    comp_surface_free(&g_l_ctx.surf);
+    comp_surface_free(&g_l_cur.surf);
+    for (int i = 0; i < MAX_WIN; i++) comp_surface_free(&g_l_win[i].surf);
+    comp_shutdown();
+    g_comp = false;
+}
+
+/* Draw the arrow (g_cursor_rows) into the pointer layer once; moving it is then free. */
+static void comp_draw_pointer(void) {
+    comp_surface_clear(&g_l_cur.surf, CURSOR_W, CURSOR_H);
+    fb_target(&g_l_cur.surf, 0, 0);
+    for (uint32_t r = 0; r < CURSOR_H; r++) {
+        for (uint32_t c = 0; c < CURSOR_W; c++) {
+            char ch = g_cursor_rows[r][c];
+            if (ch == 'X') fb_fill_rect(c, r, 1, 1, c_black);
+            else if (ch == '.') fb_fill_rect(c, r, 1, 1, c_white);
+        }
+    }
+    fb_target(NULL, 0, 0);
+}
+
+/* Start composition for a sw x sh screen. Window surfaces are allocated when a window first
+ * opens, each big enough for a maximised window, so moving, resizing and maximising never
+ * allocate again. False (and drawing stays on the screen) if anything cannot be had. */
+static bool comp_start(uint32_t sw, uint32_t sh) {
+    if (!comp_init(sw, sh)) return false;
+    comp_layer_t *all[] = { &g_l_bg, &g_l_task, &g_l_menu, &g_l_ctx, &g_l_cur,
+                            &g_l_win[0], &g_l_win[1], &g_l_win[2], &g_l_win[3] };
+    for (unsigned k = 0; k < sizeof all / sizeof all[0]; k++) {
+        all[k]->surf.px = NULL;
+        layer_reset(all[k]);
+    }
+    bool ok = comp_surface_alloc(&g_l_bg.surf, sw, sh) &&
+              comp_surface_alloc(&g_l_task.surf, sw, TASK_H) &&
+              comp_surface_alloc(&g_l_menu.surf, MENU_W, MENU_H) &&
+              comp_surface_alloc(&g_l_ctx.surf, CTX_W, CTX_COUNT * CTX_ROW + 8u) &&
+              comp_surface_alloc(&g_l_cur.surf, CURSOR_W, CURSOR_H);
+    if (!ok) {
+        comp_stop();
+        return false;
+    }
+    g_comp = true;
+    layer_reset(&g_l_cur);
+    g_l_cur.visible = true;
+    g_l_cur.w = CURSOR_W;
+    g_l_cur.h = CURSOR_H;
+    g_l_cur.x = g_mx;
+    g_l_cur.y = g_my;
+    comp_draw_pointer();
+    return true;
+}
+
+/* The bottom layer: wallpaper and icons. */
+static void comp_render_bg(void) {
+    uint32_t sw = fb_width(), sh = fb_height();
+    layer_reset(&g_l_bg);
+    g_l_bg.visible = true;
+    g_l_bg.opaque = true;
+    g_l_bg.w = sw;
+    g_l_bg.h = sh;
+    fb_target(&g_l_bg.surf, 0, 0);
+    fb_wall_t wall = current_wall();
+    if (!fb_draw_wallpaper_spec(&wall)) {
+        fill_box(0, 0, sw, sh, 0, wall.stops[0], wall.stops[wall.count - 1u], false);
+    }
+    for (int i = 0; i < ICON_COUNT; i++) {
+        draw_icon(i, 16, 16u + (uint32_t)i * 72u, i == g_icon_sel && !g_menu_open);
+    }
+    fb_target(NULL, 0, 0);
+    comp_damage_layer(&g_l_bg);
+}
+
+/* Window i's layer, set from the window: place, size, the glass frame, the shadow, and the
+ * drag transparency. Hidden when the slot is unused, minimised, or has no surface. */
+static void comp_sync_window(int i) {
+    window_t *w = &g_win[i];
+    comp_layer_t *l = &g_l_win[i];
+    layer_reset(l);
+    if (!w->used || w->minimised || l->surf.px == NULL) return;
+    bool focused = i == g_focus;
+    l->visible = true;
+    l->x = (int32_t)w->x;
+    l->y = (int32_t)w->y;
+    l->w = w->w < l->surf.w ? w->w : l->surf.w;
+    l->h = w->h < l->surf.h ? w->h : l->surf.h;
+    /* The frame is glass in the Aero themes: the wallpaper shows through it, the client area
+     * (where the program draws) stays solid. A maximised window has a solid frame. */
+    if (g_th->glass != 0 && !w->maximised) l->frame_alpha = g_th->glass;
+    l->in_x = 6;
+    l->in_y = 26;
+    l->in_w = l->w > 12u ? l->w - 12u : 0u;
+    l->in_h = l->h > 32u ? l->h - 32u : 0u;
+    if (g_drag == i) l->opacity = DRAG_OPACITY;
+    if (!w->maximised) {                /* the focused window floats higher: a larger shadow */
+        l->shadow_alpha = focused ? 0x90u : 0x58u;
+        l->shadow_r = focused ? 12u : 7u;
+        l->shadow_dy = focused ? 5 : 2;
+    }
+}
+
+/* Draw window i into its layer and damage what changed on screen (its old and new place). */
+static void comp_render_window(int i) {
+    window_t *w = &g_win[i];
+    comp_layer_t *l = &g_l_win[i];
+    comp_damage_layer(l);
+    if (w->used && !w->minimised && l->surf.px == NULL &&
+        !comp_surface_alloc(&l->surf, fb_width(), fb_height() - TASK_H)) {
+        klog_note(KLOG_DESKTOP, "[desktop] no memory for a window surface\n");
+    }
+    comp_sync_window(i);
+    if (!l->visible) return;
+    comp_surface_clear(&l->surf, l->w, l->h);
+    fb_target(&l->surf, l->x, l->y);
+    draw_window(w, i == g_focus);
+    fb_target(NULL, 0, 0);
+    comp_damage_layer(l);
+}
+
+static void comp_render_taskbar(void) {
+    uint32_t sw = fb_width(), sh = fb_height();
+    layer_reset(&g_l_task);
+    g_l_task.visible = true;
+    g_l_task.x = 0;
+    g_l_task.y = (int32_t)(sh - TASK_H);
+    g_l_task.w = sw;
+    g_l_task.h = TASK_H;
+    /* A little more solid than window frames, so the clock and buttons stay crisp. */
+    if (g_th->glass != 0) g_l_task.frame_alpha = (uint8_t)(g_th->glass + (255u - g_th->glass) / 2u);
+    comp_surface_clear(&g_l_task.surf, sw, TASK_H);
+    fb_target(&g_l_task.surf, 0, g_l_task.y);
+    draw_taskbar(sw, sh);
+    fb_target(NULL, 0, 0);
+    comp_damage_layer(&g_l_task);
+}
+
+static void comp_render_menus(void) {
+    uint32_t sh = fb_height();
+    comp_damage_layer(&g_l_menu);
+    layer_reset(&g_l_menu);
+    if (g_menu_open) {
+        g_l_menu.visible = true;
+        g_l_menu.x = 2;
+        g_l_menu.y = (int32_t)menu_top_y(sh);
+        g_l_menu.w = MENU_W;
+        g_l_menu.h = MENU_H;
+        g_l_menu.shadow_alpha = 0x80u;
+        g_l_menu.shadow_r = 10u;
+        g_l_menu.shadow_dy = 3;
+        comp_surface_clear(&g_l_menu.surf, MENU_W, MENU_H);
+        fb_target(&g_l_menu.surf, g_l_menu.x, g_l_menu.y);
+        draw_start_menu(sh);
+        fb_target(NULL, 0, 0);
+        comp_damage_layer(&g_l_menu);
+    }
+    comp_damage_layer(&g_l_ctx);
+    layer_reset(&g_l_ctx);
+    if (g_ctx_open) {
+        uint32_t h = CTX_COUNT * CTX_ROW + 8u;
+        g_l_ctx.visible = true;
+        g_l_ctx.x = g_ctx_x;
+        g_l_ctx.y = g_ctx_y;
+        g_l_ctx.w = CTX_W;
+        g_l_ctx.h = h;
+        g_l_ctx.shadow_alpha = 0x70u;
+        g_l_ctx.shadow_r = 6u;
+        g_l_ctx.shadow_dy = 2;
+        comp_surface_clear(&g_l_ctx.surf, CTX_W, h);
+        fb_target(&g_l_ctx.surf, g_l_ctx.x, g_l_ctx.y);
+        draw_context_menu();
+        fb_target(NULL, 0, 0);
+        comp_damage_layer(&g_l_ctx);
+    }
+}
+
+/* Hand the compositor the stack, bottom first: desktop, windows in z-order, taskbar, menus,
+ * pointer. */
+static void comp_sync_stack(void) {
+    comp_layer_t *stack[MAX_WIN + 5];
+    int n = 0;
+    stack[n++] = &g_l_bg;
+    for (int k = 0; k < MAX_WIN; k++) stack[n++] = &g_l_win[z_slot(k)];
+    stack[n++] = &g_l_task;
+    stack[n++] = &g_l_menu;
+    stack[n++] = &g_l_ctx;
+    stack[n++] = &g_l_cur;
+    comp_set_stack(stack, n);
+}
+
+/* Everything again, as redraw() does on the screen: every layer is drawn and the whole screen
+ * is composed. Used after changes that can touch anything (open, close, focus, theme). */
+static void comp_redraw_all(void) {
+    comp_render_bg();
+    for (int i = 0; i < MAX_WIN; i++) comp_render_window(i);
+    comp_render_taskbar();
+    comp_render_menus();
+    comp_sync_stack();
+    comp_damage_all();
+}
+
+/* Compose what changed and show it now (the main loop also does this once per event). */
+static void comp_flush(void) {
+    comp_render();
+    fb_present();
+}
+
 static void redraw(void) {
+    if (g_comp) {
+        comp_redraw_all();
+        return;
+    }
     uint32_t sw = fb_width(), sh = fb_height();
     g_cur_shown = false;                        /* the frame below wipes the old arrow */
     g_outline_shown = false;
@@ -2304,6 +2585,16 @@ static bool rect_hits(int x, int y, int w, int h, const window_t *o) {
  * would cover the update, ask for a full repaint instead (g_repaint). */
 static void app_redraw(app_t app) {
     int i = g_focus;
+    if (g_comp) {                       /* composited: other windows above it do not matter */
+        if (i < 0 || !g_win[i].used || g_win[i].app != app) {
+            g_repaint = true;
+            return;
+        }
+        comp_render_window(i);
+        comp_flush();                   /* callers may wait next (the Browser's "Loading") */
+        g_repaint = false;
+        return;
+    }
     if (i < 0 || !g_win[i].used || g_win[i].app != app || g_menu_open || g_drag >= 0 ||
         g_win[i].y + g_win[i].h > fb_height() - TASK_H) {
         g_repaint = true;
@@ -2347,6 +2638,26 @@ static void term_redraw_input(int old_len) {
     int x0 = (int)(cx + 4u) + (TERM_PROMPT_LEN + lo) * 8;   /* where the first changed cell is drawn */
     int x1 = (int)(cx + 4u) + (TERM_PROMPT_LEN + hi + 2) * 8;    /* caret and one blank cell */
     if (x1 > (int)(cx + cw)) x1 = (int)(cx + cw);
+
+    if (g_comp) {
+        /* Composited: draw the changed cells into the window's layer; only they are composed. */
+        char crow[TERM_COLS + 4];
+        int n = 0;
+        for (int i = lo; i < g_term_in_len; i++) crow[n++] = g_term_in[i];
+        crow[n++] = '_';
+        crow[n++] = ' ';
+        crow[n] = '\0';
+        comp_layer_t *l = &g_l_win[g_focus];
+        if (!l->visible) {
+            redraw();
+            return;
+        }
+        fb_target(&l->surf, l->x, l->y);
+        fb_draw_text((uint32_t)x0, (uint32_t)row_y, crow, c_white, c_black, true);
+        fb_target(NULL, 0, 0);
+        comp_damage(x0, row_y, x1 - x0, 12);
+        return;
+    }
 
     bool covered = g_menu_open || g_drag >= 0 || g_resize >= 0;
     for (int i = g_focus + 1; i < MAX_WIN && !covered; i++) {
@@ -2933,13 +3244,19 @@ static int poll_pointer(void) {
 
     if (!down && g_button_was_down && g_drag >= 0) {
         /* Release: the window goes where the outline is, and is drawn in full. */
+        int was = g_drag;
         if (g_win[g_drag].used) {
             g_win[g_drag].x = (uint32_t)g_out_x;
             g_win[g_drag].y = (uint32_t)g_out_y;
         }
         g_drag = -1;
         g_outline_shown = false;
-        result = PTR_REDRAW;
+        if (g_comp) {
+            comp_sync_window(was);      /* already in place: just solid again */
+            comp_damage_layer(&g_l_win[was]);
+        } else {
+            result = PTR_REDRAW;
+        }
     }
     if (!down && g_button_was_down && g_resize >= 0) {
         /* Release: the window takes the outlined size, and a full repaint clears the outline. */
@@ -2964,6 +3281,11 @@ static int poll_pointer(void) {
 
     if (hover_changed && result == PTR_NONE) {
         /* Only the taskbar and the open menus show hover: repaint those, not the desktop. */
+        if (g_comp) {
+            comp_render_taskbar();
+            comp_render_menus();
+            return result;
+        }
         cursor_restore();
         draw_taskbar(sw, sh);
         if (g_menu_open) draw_start_menu(sh);
@@ -3016,6 +3338,21 @@ static bool editor_update_rows(const window_t *w) {
  * is on top of the editor, a menu or drag is up, or the window reaches the taskbar. */
 static void editor_redraw(void) {
     int i = g_focus;
+    if (g_comp) {
+        if (i < 0 || !g_win[i].used || g_win[i].app != APP_EDITOR || !g_l_win[i].visible) {
+            g_repaint = true;
+            return;
+        }
+        window_t *w = &g_win[i];
+        comp_layer_t *l = &g_l_win[i];
+        /* Only the rows that changed are drawn into the layer; the client area is composed. */
+        fb_target(&l->surf, l->x, l->y);
+        if (!editor_update_rows(w)) draw_window(w, true);
+        fb_target(NULL, 0, 0);
+        comp_damage(l->x + 6, l->y + 26, (int32_t)l->in_w, (int32_t)l->in_h);
+        g_repaint = false;
+        return;
+    }
     if (i < 0 || !g_win[i].used || g_win[i].app != APP_EDITOR || g_menu_open || g_drag >= 0 ||
         g_win[i].y + g_win[i].h > fb_height() - TASK_H) {
         g_repaint = true;
@@ -3511,10 +3848,14 @@ bool desktop_run(void) {
         g_login_pending = false;
     }
     klog_note(KLOG_DESKTOP, "[desktop] started (%llux%llu)\n", (unsigned long long)sw, (unsigned long long)sh);
+    g_comp = comp_start(sw, sh);
+    klog_note(KLOG_DESKTOP, g_comp ? "[desktop] compositing\n"
+                                   : "[desktop] drawing straight to the screen (no compositor)\n");
     redraw();
 
     int last_minute = -1;
     for (;;) {
+        if (g_comp) comp_render();      /* compose what the last event changed */
         fb_present();                   /* show what the last event drew */
         int p = poll_pointer();
         if (p == PTR_EXIT) break;
@@ -3532,6 +3873,10 @@ bool desktop_run(void) {
                 redraw();
             } else if (mi != last_minute) {
                 last_minute = mi;               /* only the clock changed: repaint the taskbar */
+                if (g_comp) {
+                    comp_render_taskbar();
+                    continue;
+                }
                 cursor_restore();
                 draw_taskbar(sw, sh);
                 cursor_show();
@@ -3543,6 +3888,7 @@ bool desktop_run(void) {
         if (g_repaint || p == PTR_REDRAW) redraw();
     }
 
+    if (g_comp) comp_stop();
     fb_graphics_end();     /* hand the screen back to the text console */
     if (!ui_switch_requested()) {
         g_login_pending = true;   /* leaving the desktop signs the user out */
