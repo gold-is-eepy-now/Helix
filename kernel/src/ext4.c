@@ -238,11 +238,12 @@ static bool dev_io(ext4_fs_t *fs, uint64_t off, void *buf, uint64_t len,
                    bool write) {
     uint64_t bs = fs->dev->block_size;
     uint8_t *p = buf;
-    uint64_t lba = off / bs;
-    uint64_t skip = off % bs;
     static uint8_t sector[4096];
 
+    /* Check before dividing: off / 0 would raise #DE, not return false. */
     if (bs == 0 || bs > sizeof(sector)) return false;
+    uint64_t lba = off / bs;
+    uint64_t skip = off % bs;
 
     while (len > 0) {
         uint64_t chunk = bs - skip;
