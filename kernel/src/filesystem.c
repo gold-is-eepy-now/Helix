@@ -38,9 +38,13 @@ filesystem_t *fs_mount(const char *device_name, const char *mount_point,
     filesystem_t *fs = kzalloc(sizeof(*fs));
     if (fs == NULL) return NULL;
 
-    fs->name = kzalloc(mount_point ? strlen(mount_point) : 1);
-    if (fs->name == NULL) { kfree(fs); return NULL; }
-    strcpy(fs->name, mount_point ? mount_point : "/");
+    /* +1 for the terminator: strcpy writes strlen + 1 bytes. fs->name is
+     * const for readers, so fill it through a writable local. */
+    const char *mp = mount_point ? mount_point : "/";
+    char *name = kzalloc(strlen(mp) + 1);
+    if (name == NULL) { kfree(fs); return NULL; }
+    strcpy(name, mp);
+    fs->name = name;
 
     fs->mount_point = fs->name;
 
@@ -197,7 +201,8 @@ void fs_boot_add_file(const char *name, const void *data, uint64_t size) {
     file_entry_t *entry = kzalloc(sizeof(*entry));
     if (entry == NULL) return;
 
-    strcpy(entry->name, name);
+    /* entry->name is FS_MAX_NAME bytes; kzalloc left the last byte 0. */
+    strncpy(entry->name, name, FS_MAX_NAME - 1);
     entry->type = FS_FILE;
     entry->size = size;
     entry->data = (void *)data;

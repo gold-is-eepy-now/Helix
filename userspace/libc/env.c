@@ -75,11 +75,11 @@ int setenv(const char *name, const char *value, int overwrite) {
     memcpy(entry + nlen + 1, value, vlen + 1);
 
     if (i >= 0) {
-        if (!env_owned && env_own(0) != 0) return -1;
+        if (!env_owned && env_own(0) != 0) { free(entry); return -1; }
         environ[i] = entry;
         return 0;
     }
-    if (env_own(1) != 0) return -1;
+    if (env_own(1) != 0) { free(entry); return -1; }
     size_t n = env_count();
     environ[n] = entry;
     environ[n + 1] = NULL;
