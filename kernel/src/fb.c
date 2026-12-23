@@ -21,7 +21,11 @@
 #define MARGIN_X 16u
 #define MARGIN_Y 16u
 
-static struct limine_framebuffer *g_fb;     /* where drawing goes: the firmware framebuffer or g_virt */
+static struct limine_framebuffer *g_fb;     /* where drawing goes: the screen, or a render target */
+static struct limine_framebuffer *g_screen; /* the screen: the firmware framebuffer or g_virt */
+static struct limine_framebuffer g_tgt;     /* an off-screen surface, described like a framebuffer */
+static int64_t g_org_x, g_org_y;            /* screen position of the target's pixel (0, 0) */
+static uint32_t g_alpha_bits;               /* OR-ed into pixels written to a target: opaque alpha */
 static struct limine_framebuffer g_virt;    /* the virtio-gpu backing memory, described like a framebuffer */
 static bool g_on_virtio;
 static bool g_dirty;                        /* something changed since the last fb_present */
@@ -35,6 +39,7 @@ static bool g_graphics_mode;
 
 void fb_init(struct limine_framebuffer *fb) {
     g_fb = fb;
+    g_screen = fb;
     g_cursor_x = MARGIN_X;
     g_cursor_y = MARGIN_Y;
     g_cursor_drawn = false;
@@ -91,11 +96,22 @@ static void mark_dirty(size_t x, size_t y) {
     if (y + 1 > g_dy1) g_dy1 = y + 1;
 }
 
+/* True while drawing goes to the screen itself (not a render target) and the screen is the
+ * virtio-gpu backing, so changes must be recorded for fb_present. */
+static bool track_dirty(void) {
+    return g_on_virtio && g_fb == g_screen;
+}
+
 static void put_pixel(size_t x, size_t y, uint32_t color) {
+    /* Callers pass screen coordinates; a render target sits at (g_org_x, g_org_y). A point left
+     * of or above the target wraps to a huge value and is rejected like any off-target point. */
+    x -= (size_t)g_org_x;
+    y -= (size_t)g_org_y;
     if (x >= g_fb->width || y >= g_fb->height) {
         return;
     }
-    if (g_on_virtio) mark_dirty(x, y);
+    color |= g_alpha_bits;
+    if (track_dirty()) mark_dirty(x, y);
     size_t bytes_per_pixel = g_fb->bpp / 8u;
     uint8_t *pixel = (uint8_t *)g_fb->address
                    + y * g_fb->pitch
@@ -108,9 +124,12 @@ static void put_pixel(size_t x, size_t y, uint32_t color) {
 /* Read a pixel back in the same packing put_pixel writes. Off-screen reads
  * return 0. The desktop uses this to save what is under the pointer. */
 uint32_t fb_get_pixel(uint32_t x, uint32_t y) {
-    if (!fb_ready() || x >= g_fb->width || y >= g_fb->height) {
+    size_t tx = (size_t)x - (size_t)g_org_x, ty = (size_t)y - (size_t)g_org_y;
+    if (!fb_ready() || tx >= g_fb->width || ty >= g_fb->height) {
         return 0;
     }
+    x = (uint32_t)tx;
+    y = (uint32_t)ty;
     size_t bytes_per_pixel = g_fb->bpp / 8u;
     const uint8_t *pixel = (const uint8_t *)g_fb->address
                          + (size_t)y * g_fb->pitch
@@ -244,6 +263,7 @@ bool fb_use_virtio(void *pixels, uint32_t width, uint32_t height) {
         for (size_t i = 0; i < cw * 4u; i++) dst[i] = src[i];
     }
     g_fb = &g_virt;
+    g_screen = &g_virt;
     g_on_virtio = true;
     g_dirty = true;
     g_dx0 = 0;
@@ -258,8 +278,8 @@ void fb_present(void) {
     static bool in_present;
     if (in_present || !g_on_virtio || !g_dirty) return;
     in_present = true;
-    size_t x1 = g_dx1 > g_fb->width ? g_fb->width : g_dx1;
-    size_t y1 = g_dy1 > g_fb->height ? g_fb->height : g_dy1;
+    size_t x1 = g_dx1 > g_screen->width ? g_screen->width : g_dx1;
+    size_t y1 = g_dy1 > g_screen->height ? g_screen->height : g_dy1;
     g_dirty = false;
     if (x1 > g_dx0 && y1 > g_dy0) {
         /* A failed flush leaves the rest of the picture as it was; the next change retries. */
@@ -401,27 +421,84 @@ void fb_graphics_begin(void) {
     g_cursor_drawn = false;
 }
 
+/* The screen's size, also while a render target is selected: layout code asks for it. */
 uint32_t fb_width(void) {
-    return fb_ready() ? (uint32_t)g_fb->width : 0;
+    return fb_ready() ? (uint32_t)g_screen->width : 0;
 }
 
 uint32_t fb_height(void) {
-    return fb_ready() ? (uint32_t)g_fb->height : 0;
+    return fb_ready() ? (uint32_t)g_screen->height : 0;
+}
+
+bool fb_is_xrgb8888(void) {
+    return fb_ready() && g_screen->bpp == 32 &&
+           g_screen->red_mask_size == 8 && g_screen->red_mask_shift == 16 &&
+           g_screen->green_mask_size == 8 && g_screen->green_mask_shift == 8 &&
+           g_screen->blue_mask_size == 8 && g_screen->blue_mask_shift == 0;
+}
+
+void fb_target(const fb_surface_t *s, int32_t ox, int32_t oy) {
+    if (s == NULL || s->px == NULL || !fb_is_xrgb8888()) {
+        g_fb = g_screen;
+        g_org_x = 0;
+        g_org_y = 0;
+        g_alpha_bits = 0;
+        return;
+    }
+    g_tgt = *g_screen;                   /* same pixel layout, so fb_rgb colours still apply */
+    g_tgt.address = s->px;
+    g_tgt.width = s->w;
+    g_tgt.height = s->h;
+    g_tgt.pitch = (uint64_t)s->stride * 4u;
+    g_tgt.bpp = 32;
+    g_fb = &g_tgt;
+    g_org_x = ox;
+    g_org_y = oy;
+    g_alpha_bits = 0xFF000000u;          /* what is drawn is opaque; untouched pixels stay clear */
+}
+
+void fb_copy_to_screen(const fb_surface_t *s, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!fb_is_xrgb8888() || s == NULL || s->px == NULL) return;
+    size_t sw = g_screen->width < s->w ? g_screen->width : s->w;
+    size_t sh = g_screen->height < s->h ? g_screen->height : s->h;
+    if (x >= sw || y >= sh || w == 0 || h == 0) return;
+    size_t x1 = (size_t)x + w, y1 = (size_t)y + h;
+    if (x1 > sw) x1 = sw;
+    if (y1 > sh) y1 = sh;
+    for (size_t j = y; j < y1; j++) {
+        uint32_t *dst = (uint32_t *)((uint8_t *)g_screen->address + j * g_screen->pitch);
+        const uint32_t *src = s->px + j * s->stride;
+        /* Whole rows of 32-bit stores: the screen only ever sees finished pixels. */
+        __builtin_memcpy(&dst[x], &src[x], (x1 - x) * 4u);
+    }
+    if (g_on_virtio) {
+        mark_dirty(x, y);
+        mark_dirty(x1 - 1, y1 - 1);
+    }
 }
 
 void fb_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
-    if (!fb_ready()) {
+    if (!fb_ready() || w == 0 || h == 0) {
         return;
     }
-    size_t fw = g_fb->width, fh = g_fb->height;
-    if (x >= fw || y >= fh || w == 0 || h == 0) {
+    /* Clip in signed 64-bit target coordinates, so a box that starts left of or above a render
+     * target still paints the part that lies on it. */
+    int64_t fw = (int64_t)g_fb->width, fh = (int64_t)g_fb->height;
+    int64_t sx0 = (int64_t)x - g_org_x, sy0 = (int64_t)y - g_org_y;
+    int64_t sx1 = sx0 + w, sy1 = sy0 + h;
+    if (sx0 < 0) sx0 = 0;
+    if (sy0 < 0) sy0 = 0;
+    if (sx1 > fw) sx1 = fw;
+    if (sy1 > fh) sy1 = fh;
+    if (sx0 >= sx1 || sy0 >= sy1) {
         return;
     }
-    size_t x1 = (size_t)x + w;
-    size_t y1 = (size_t)y + h;
-    if (x1 > fw) x1 = fw;
-    if (y1 > fh) y1 = fh;
-    if (g_on_virtio) {                  /* one rectangle, not one update per pixel */
+    x = (uint32_t)sx0;
+    y = (uint32_t)sy0;
+    size_t x1 = (size_t)sx1;
+    size_t y1 = (size_t)sy1;
+    color |= g_alpha_bits;
+    if (track_dirty()) {                /* one rectangle, not one update per pixel */
         mark_dirty(x, y);
         mark_dirty(x1 - 1, y1 - 1);
     }
@@ -450,7 +527,7 @@ void fb_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color
 #define WALL_CAP (1280u * 800u)
 static uint32_t g_wall[WALL_CAP];
 static bool g_wall_ready;
-static const struct limine_framebuffer *g_wall_fb;
+static const struct limine_framebuffer *g_wall_fb;   /* the screen whose pixel layout the cache uses */
 static uint32_t g_wall_w, g_wall_h;
 static fb_wall_t g_wall_spec;
 
@@ -502,7 +579,7 @@ bool fb_draw_wallpaper_spec(const fb_wall_t *spec) {
     if (spec->count < 1u || spec->count > FB_WALL_MAX_STOPS) return false;
     uint32_t w = (uint32_t)g_fb->width, h = (uint32_t)g_fb->height;
     if ((size_t)w * h > WALL_CAP) return false;
-    if (!g_wall_ready || g_wall_fb != g_fb || g_wall_w != w || g_wall_h != h ||
+    if (!g_wall_ready || g_wall_fb != g_screen || g_wall_w != w || g_wall_h != h ||
         !wall_same(&g_wall_spec, spec)) {
         if (spec->dir == FB_WALL_VERTICAL) {
             /* A vertical gradient is the same along each row: compute the colour once per row,
@@ -519,7 +596,7 @@ bool fb_draw_wallpaper_spec(const fb_wall_t *spec) {
             }
         }
         g_wall_ready = true;
-        g_wall_fb = g_fb;
+        g_wall_fb = g_screen;
         g_wall_w = w;
         g_wall_h = h;
         g_wall_spec = *spec;
@@ -527,9 +604,9 @@ bool fb_draw_wallpaper_spec(const fb_wall_t *spec) {
     for (uint32_t y = 0; y < h; y++) {
         uint32_t *row = (uint32_t *)((uint8_t *)g_fb->address + (size_t)y * g_fb->pitch);
         const uint32_t *src = &g_wall[(size_t)y * w];
-        for (uint32_t x = 0; x < w; x++) row[x] = src[x];
+        for (uint32_t x = 0; x < w; x++) row[x] = src[x] | g_alpha_bits;
     }
-    if (g_on_virtio) {
+    if (track_dirty()) {
         mark_dirty(0, 0);
         g_dx1 = w;
         g_dy1 = h;

@@ -74,4 +74,25 @@ typedef struct {
 /* Draw a wallpaper from a spec. The result is cached; false if the screen cannot use the cache. */
 bool fb_draw_wallpaper_spec(const fb_wall_t *spec);
 
+/* Render targets. An fb_surface_t is an off-screen 32-bit picture: px holds h rows of
+ * `stride` pixels, w of each used, packed 0xAARRGGBB (alpha in the top byte). While a target
+ * is selected with fb_target, every drawing call above (fill, text, blit, wallpaper,
+ * get_pixel) goes to it instead of the screen. Callers keep using screen coordinates: the
+ * target's pixel (0, 0) stands for screen point (ox, oy). Pixels drawn are given alpha 0xFF;
+ * pixels not drawn keep whatever alpha they had, so a cleared surface stays transparent
+ * outside what was painted (round window corners). fb_target(NULL, 0, 0) goes back to the
+ * screen. fb_width/fb_height still report the screen. Targets need the screen in 32-bit
+ * X8R8G8B8 (fb_is_xrgb8888); otherwise fb_target leaves drawing on the screen. */
+typedef struct {
+    uint32_t *px;
+    uint32_t w, h;          /* the drawable size */
+    uint32_t stride;        /* pixels from one row to the next */
+} fb_surface_t;
+
+bool fb_is_xrgb8888(void);
+void fb_target(const fb_surface_t *s, int32_t ox, int32_t oy);
+/* Copy the rectangle (x, y, w, h) of a screen-sized surface to the same place on the screen,
+ * row by row. Used by the compositor to present its back buffer. */
+void fb_copy_to_screen(const fb_surface_t *s, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+
 #endif /* HELIX_FB_H */
