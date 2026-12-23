@@ -30,5 +30,25 @@ OpenBSD pledge(2)  (design and the "only permit reductions" rule, not verbatim c
   OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 --------------------------------------------------------------------------------
+linenoise  (code adapted)
+  Source:   https://github.com/antirez/linenoise at commit 97d2850af13c339369093b78abe5265845d78220
+  Authors:  Salvatore Sanfilippo (antirez), Pieter Noordhuis
+  Licence:  BSD-2-Clause (copyright lines and licence text kept in userspace/shell/linenoise.c,
+            linenoise.h and userspace/shell/LINENOISE-LICENSE)
+  Used in:  userspace/shell/linenoise.c, linenoise.h: the line editor of /bin/sh. Terminal I/O,
+            key decoding and entry point are replaced for Helix; multi-line mode, mask mode,
+            history files and the not-a-tty path are removed. Each change is marked "HELIX:" in
+            the file. Hint-accept on Right/End/Ctrl-E and the history accessors are Helix glue.
+
+--------------------------------------------------------------------------------
+zsh-autosuggestions  (DESIGN ONLY: no code copied)
+  Source:   https://github.com/zsh-users/zsh-autosuggestions
+  Authors:  Thiago de Arruda, Eric Freese
+  Licence:  MIT
+  Used in:  userspace/shell/suggest.h, suggest.c: the idea of showing the rest of the newest
+            matching history line after the cursor, accepted with a key. The C in those files is
+            Helix's own; it supplies the hint text that linenoise draws.
+
+--------------------------------------------------------------------------------
 openlibm (third-party/openlibm) and doomgeneric (third-party/doomgeneric) keep their own
 licence files in their directories.

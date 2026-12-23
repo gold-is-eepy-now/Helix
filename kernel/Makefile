@@ -84,7 +84,7 @@ USER_SH_ELF   := $(USER_BLOB_DIR)/sh.elf
 USER_INIT_ELF := $(USER_BLOB_DIR)/init.elf
 # Every userspace/bin/<name>.c becomes /bin/<name>. Add the name here and the .c
 # file there: the rule, the embedded blob and the program table follow from it.
-USER_BIN_NAMES := args env echo true false cat ls mkdir rmdir rm touch cp find edit ping nslookup chantest libctest conctest conchild blksvc blksvctest devtest vblkdrv fputest mathtest shmtest shmchild faultprog authtest
+USER_BIN_NAMES := args env echo true false cat ls mkdir rmdir rm touch cp find edit ping nslookup chantest libctest conctest conchild blksvc blksvctest devtest vblkdrv fputest mathtest shmtest shmchild faultprog authtest anstest
 USER_BIN_ELFS  := $(foreach n,$(USER_BIN_NAMES),$(USER_BLOB_DIR)/$(n).elf)
 USER_ELFS      := $(USER_SH_ELF) $(USER_INIT_ELF) $(USER_BIN_ELFS)
 USER_BLOB_S   := $(USER_BLOB_DIR)/user_blob.S
@@ -171,9 +171,9 @@ $(BUILD_DIR)/obj/%.o: $(ARCH_DIR)/%.S
 	@mkdir -p $(dir $@)
 	$(CC) -I$(SRC_DIR) -c $< -o $@
 
-$(USER_SH_ELF): $(USER_RT_HDRS) $(USER_RT_SRCS) $(USER_DIR)/shell/shell.c
+$(USER_SH_ELF): $(USER_RT_HDRS) $(USER_RT_SRCS) $(USER_DIR)/shell/shell.c $(USER_DIR)/shell/suggest.c $(USER_DIR)/shell/suggest.h $(USER_DIR)/shell/linenoise.c $(USER_DIR)/shell/linenoise.h
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(USER_LDFLAGS) -o $@ $(USER_RT_SRCS) $(USER_DIR)/shell/shell.c
+	$(CC) $(USER_CFLAGS) $(USER_LDFLAGS) -o $@ -I$(USER_DIR)/shell $(USER_RT_SRCS) $(USER_DIR)/shell/shell.c $(USER_DIR)/shell/suggest.c $(USER_DIR)/shell/linenoise.c
 	@echo "[user] built $@"
 
 $(USER_INIT_ELF): $(USER_RT_HDRS) $(USER_RT_SRCS) $(USER_DIR)/init.c

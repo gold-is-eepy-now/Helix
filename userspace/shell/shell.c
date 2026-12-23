@@ -9,27 +9,27 @@
  *                          until a real write path exists);
  *   SYS_EXIT               via helix_exit, when `exit` is typed.
  *
+ * Line editing is linenoise (BSD-2-Clause, see linenoise.c and third-party/NOTICE);
+ * the grey hint after the cursor comes from suggest.c.
+ *
  * Built-ins: write, heap, history, export, unset, help, exit. Up/Down
- * recall the last 16 lines. Any other word runs /bin/<word> with the shell's
+ * recall the last 64 lines. Any other word runs /bin/<word> with the shell's
  * environment, so `export` changes what the programs it starts see.
  *
  * The environment functions live in libc/env.c; they are declared here rather than
  * by including the libc headers, which this program does not otherwise use. */
 #include "libhelix.h"
+#include "suggest.h"
+#include "linenoise.h"
 
 extern char **environ;
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
 
 #define SYS_DEBUG_WRITE_NUM 26u
-#define KEY_UP   0x101
-#define KEY_DOWN 0x102
 #define LINE_MAX 128
-#define HIST_MAX 16
-
-static char g_hist[HIST_MAX][LINE_MAX];
-static size_t g_hist_count;   /* stored lines, at most HIST_MAX */
-static size_t g_hist_next;    /* ring slot the next line goes into */
+/* linenoise keeps the line being edited as the newest history entry, so ask for one more. */
+#define HIST_MAX 64
 
 static void out(const char *s, size_t n) {
     helix_syscall(SYS_DEBUG_WRITE_NUM, (uint64_t)(uintptr_t)s, (uint64_t)n, 0, 0, 0, 0, 0);
@@ -52,15 +52,6 @@ static void say_dec(size_t v) {
     say(&buf[i]);
 }
 
-/* Block (by polling) until a key arrives. */
-static int getkey(void) {
-    for (;;) {
-        uint64_t r = helix_syscall(SYS_READ_INPUT, 0, 0, 0, 0, 0, 0, 0);
-        if ((int64_t)r >= 0) return (int)r;
-        __asm__ volatile("pause");
-    }
-}
-
 /* Whole-string equality. */
 static int str_eq(const char *a, const char *b) {
     size_t i = 0;
@@ -78,81 +69,77 @@ static int starts_with(const char *s, const char *word) {
     return 1;
 }
 
-/* History entry 0 is the oldest stored line. */
-static const char *hist_entry(size_t index) {
-    size_t oldest = (g_hist_count < HIST_MAX) ? 0 : g_hist_next;
-    return g_hist[(oldest + index) % HIST_MAX];
+/* -- Command prediction and completion (glue between linenoise and suggest.c) ----------------
+ * While you type, the rest of the newest history line that starts with what you have typed (or,
+ * for the first word, the shortest matching command name) is drawn in grey after the cursor.
+ * Right, End, Ctrl-E (at the end of the line) or Tab accepts it. linenoise draws the hint; this
+ * code only says what it is. Tab on a first word cycles through the matching command names. */
+static char g_names[2048];       /* command names, '\n' separated: built-ins, then /bin */
+static size_t g_names_len;
+
+static const char *hist_at(size_t index, void *ctx) {
+    (void)ctx;
+    return linenoiseHistoryAt((int)index);
 }
 
-static void hist_add(const char *line, size_t len) {
-    if (len == 0) return;
-    if (g_hist_count > 0 && str_eq(hist_entry(g_hist_count - 1), line)) {
-        return;
-    }
-    for (size_t i = 0; i <= len; i++) {
-        g_hist[g_hist_next][i] = line[i];
-    }
-    g_hist_next = (g_hist_next + 1) % HIST_MAX;
-    if (g_hist_count < HIST_MAX) g_hist_count++;
-}
-
-/* Erase the `len` characters on screen and show `text` in their place. */
-static size_t redraw(char *line, size_t len, const char *text) {
-    for (size_t i = 0; i < len; i++) out("\b \b", 3);
+static void names_load(void) {
+    static const char builtins[] = "write\nheap\nhistory\nexport\nunset\nhelp\nexit\n";
     size_t n = 0;
-    while (text[n] != '\0' && n + 1 < LINE_MAX) {
-        line[n] = text[n];
-        out(&line[n], 1);
+    while (builtins[n] != '\0' && n < sizeof(g_names)) {
+        g_names[n] = builtins[n];
         n++;
     }
-    line[n] = '\0';
-    return n;
+    static char listing[4096];
+    int64_t got = helix_listdir("/bin", listing, sizeof(listing));
+    if (got > 0) {
+        n += suggest_names_from_listing(listing, (size_t)got, g_names + n, sizeof(g_names) - n);
+    }
+    g_names_len = n;
 }
 
-static size_t read_line(char *line) {
+/* linenoise hint callback: the newest history entry is the line being edited, so it is skipped. */
+static char *hint_cb(const char *buf, int *color, int *bold) {
+    static char ghost[LINE_MAX];
     size_t len = 0;
-    size_t pos = g_hist_count;   /* == count means "the new, empty line" */
-    for (;;) {
-        int c = getkey();
-        if (c == '\r' || c == '\n') {
-            say("\n");
-            line[len] = '\0';
-            return len;
-        }
-        if (c == KEY_UP) {
-            if (pos > 0) {
-                pos--;
-                len = redraw(line, len, hist_entry(pos));
+    while (buf[len] != '\0') len++;
+    int count = linenoiseHistoryLen() - 1;
+    size_t g = suggest_any(buf, len, count > 0 ? (size_t)count : 0, hist_at, (void *)0,
+                           g_names, g_names_len, ghost, sizeof(ghost));
+    if (g == 0) return (char *)0;
+    *color = 90;   /* bright black: grey on the Helix console */
+    *bold = 0;
+    return ghost;
+}
+
+/* linenoise completion callback: first word only, shortest names first. */
+static void completion_cb(const char *buf, linenoiseCompletions *lc) {
+    size_t blen = 0;
+    while (buf[blen] != '\0') {
+        if (buf[blen] == ' ') return;   /* later words: Tab falls back to accepting the hint */
+        blen++;
+    }
+    if (blen == 0) return;
+    for (size_t want = blen; want <= 32; want++) {
+        size_t i = 0;
+        while (i < g_names_len) {
+            size_t j = i;
+            while (j < g_names_len && g_names[j] != '\n') j++;
+            if (j - i == want && starts_with(g_names + i, buf)) {
+                char name[34];
+                for (size_t k = 0; k < want; k++) name[k] = g_names[i + k];
+                name[want] = '\0';
+                linenoiseAddCompletion(lc, name);
             }
-            continue;
-        }
-        if (c == KEY_DOWN) {
-            if (pos < g_hist_count) {
-                pos++;
-                len = redraw(line, len, pos < g_hist_count ? hist_entry(pos) : "");
-            }
-            continue;
-        }
-        if (c == 0x7F || c == '\b') {
-            if (len > 0) {
-                len--;
-                out("\b \b", 3);
-            }
-            continue;
-        }
-        if (c >= 0x20 && c <= 0x7E && len + 1 < LINE_MAX) {
-            line[len] = (char)c;
-            len++;
-            out(&line[len - 1], 1);
+            i = j + 1;
         }
     }
 }
 
 static void cmd_history(void) {
-    for (size_t i = 0; i < g_hist_count; i++) {
-        say_dec(i + 1u);
+    for (int i = 0; i < linenoiseHistoryLen(); i++) {
+        say_dec((size_t)i + 1u);
         say("  ");
-        say(hist_entry(i));
+        say(linenoiseHistoryAt(i));
         say("\n");
     }
 }
@@ -313,7 +300,9 @@ static int run_line(const char *line) {
         say("commands: write <path> <text>,\n");
         say("          export NAME=VALUE, unset NAME, heap, history, help, exit;\n");
         say("          any other word runs /bin/<word> (echo, cat, ls, env, ...)\n");
-        say("Up/Down recall earlier lines.\n");
+        say("Up/Down recall earlier lines; Left/Right/Home/End/Ctrl-A/E/K/U/W edit. As you\n");
+        say("type, the likely rest of the line appears in grey after the cursor; Right,\n");
+        say("End, Ctrl-E or Tab accepts it.\n");
         return 0;
     }
     if (str_eq(line, "heap")) {
@@ -349,12 +338,15 @@ int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
     char line[LINE_MAX];
+    names_load();
+    linenoiseHistorySetMaxLen(HIST_MAX + 1);
+    linenoiseSetHintsCallback(hint_cb);
+    linenoiseSetCompletionCallback(completion_cb);
     say("Helix userland shell (ring 3). Type 'help'.\n");
     for (;;) {
-        say("ring3> ");
-        size_t len = read_line(line);
+        int len = linenoiseRead(line, sizeof(line), "ring3> ");
         if (len > 0) {
-            hist_add(line, len);
+            linenoiseHistoryAdd(line);
             if (run_line(line)) break;
         }
     }

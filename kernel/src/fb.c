@@ -366,7 +366,133 @@ static void putchar_raw(char c) {
     draw_cursor();
 }
 
+/* -- A small ANSI / VT100 subset (Helix glue, written for this tree) ---------------------------
+ * Ring-3 programs write raw bytes through SYS_DEBUG_WRITE, and line editors such as linenoise move
+ * the cursor and colour hints with escape sequences. A serial terminal understands them already;
+ * this makes the framebuffer console do the same for the few that matter:
+ *   ESC [ n C   cursor forward n     ESC [ n D   cursor back n     ESC [ K / ESC [ 0 K  erase to end of line
+ *   ESC [ 2 K   erase the line       ESC [ ... m colours: 0 reset, 30-37 / 90-97 foreground,
+ *                                    40-47 / 100-107 background, 39 / 49 default; 1 and 22 ignored.
+ * Every other sequence is swallowed, so nothing ever prints as junk. The state machine follows the
+ * parser diagram published for DEC ANSI terminals (https://vt100.net/emu/dec_ansi_parser); no code
+ * was copied. Only the framebuffer sees this: kernel-shell colours reach it through fb_set_colors. */
+#define CSI_MAX_PARAMS 8u
+static unsigned g_esc_state;                  /* 0 plain, 1 after ESC, 2 inside "ESC [" */
+static unsigned g_csi_param[CSI_MAX_PARAMS];
+static unsigned g_csi_count;
+static bool g_csi_digits;                     /* the current parameter has at least one digit */
+static bool g_sgr_active;                     /* a colour was set: g_sgr_fg/bg hold the originals */
+static uint32_t g_sgr_fg, g_sgr_bg;
+
+static uint32_t ansi_rgb(unsigned idx, bool bright) {
+    static const uint8_t normal[8][3] = {
+        {0, 0, 0}, {205, 49, 49}, {13, 188, 121}, {229, 229, 16},
+        {36, 114, 200}, {188, 63, 188}, {17, 168, 205}, {229, 229, 229}};
+    static const uint8_t light[8][3] = {
+        {102, 102, 102}, {241, 76, 76}, {35, 209, 139}, {245, 245, 67},
+        {59, 142, 234}, {214, 112, 214}, {41, 184, 219}, {255, 255, 255}};
+    const uint8_t *c = bright ? light[idx & 7u] : normal[idx & 7u];
+    return fb_rgb(c[0], c[1], c[2]);
+}
+
+static void sgr_begin(void) {
+    if (!g_sgr_active) {
+        g_sgr_fg = g_fg;
+        g_sgr_bg = g_bg;
+        g_sgr_active = true;
+    }
+}
+
+static void sgr_apply(unsigned code) {
+    if (code == 0) {
+        if (g_sgr_active) {
+            g_fg = g_sgr_fg;
+            g_bg = g_sgr_bg;
+            g_sgr_active = false;
+        }
+    } else if (code >= 30 && code <= 37) {
+        sgr_begin();
+        g_fg = ansi_rgb(code - 30u, false);
+    } else if (code >= 90 && code <= 97) {
+        sgr_begin();
+        g_fg = ansi_rgb(code - 90u, true);
+    } else if (code >= 40 && code <= 47) {
+        sgr_begin();
+        g_bg = ansi_rgb(code - 40u, false);
+    } else if (code >= 100 && code <= 107) {
+        sgr_begin();
+        g_bg = ansi_rgb(code - 100u, true);
+    } else if (code == 39 && g_sgr_active) {
+        g_fg = g_sgr_fg;
+    } else if (code == 49 && g_sgr_active) {
+        g_bg = g_sgr_bg;
+    }                                         /* 1, 22 and the rest: ignored */
+}
+
+static void csi_finish(char final) {
+    unsigned n = g_csi_count > 0 ? g_csi_param[0] : 0;
+    erase_cursor();
+    if (final == 'C' || final == 'D') {
+        size_t cells = n == 0 ? 1u : n;
+        size_t step = cells * GLYPH_W;
+        if (final == 'C') {
+            size_t room = g_fb->width > g_cursor_x + GLYPH_W ? g_fb->width - GLYPH_W - g_cursor_x : 0;
+            g_cursor_x += step < room ? step : room;
+        } else {
+            size_t room = g_cursor_x > MARGIN_X ? g_cursor_x - MARGIN_X : 0;
+            g_cursor_x -= step < room ? step : room;
+        }
+    } else if (final == 'K') {
+        size_t x0 = n == 2 ? 0 : g_cursor_x;
+        fb_fill_rect((uint32_t)x0, (uint32_t)g_cursor_y, (uint32_t)(g_fb->width - x0), LINE_H, g_bg);
+    } else if (final == 'm') {
+        if (g_csi_count == 0) sgr_apply(0);
+        for (unsigned i = 0; i < g_csi_count; i++) sgr_apply(g_csi_param[i]);
+    }
+    draw_cursor();
+}
+
+/* True if `c` was part of an escape sequence and has been dealt with. */
+static bool ansi_consume(char c) {
+    if (g_esc_state == 0) {
+        if (c != 0x1b) return false;
+        g_esc_state = 1;
+        return true;
+    }
+    if (g_esc_state == 1) {
+        if (c == '[') {
+            g_esc_state = 2;
+            g_csi_count = 0;
+            g_csi_digits = false;
+            for (unsigned i = 0; i < CSI_MAX_PARAMS; i++) g_csi_param[i] = 0;
+        } else {
+            g_esc_state = 0;                  /* a bare ESC x: drop both */
+        }
+        return true;
+    }
+    if (c >= '0' && c <= '9') {
+        if (g_csi_count == 0) g_csi_count = 1;
+        if (!g_csi_digits) g_csi_digits = true;
+        unsigned *v = &g_csi_param[g_csi_count - 1];
+        if (*v < 1000u) *v = *v * 10u + (unsigned)(c - '0');
+    } else if (c == ';') {
+        if (g_csi_count == 0) g_csi_count = 1;     /* an empty first parameter counts */
+        if (g_csi_count < CSI_MAX_PARAMS) g_csi_count++;
+        g_csi_digits = false;
+    } else if (c >= 0x40 && c <= 0x7e) {          /* the final byte ends the sequence */
+        g_esc_state = 0;
+        if (fb_ready() && !g_graphics_mode) csi_finish(c);
+    } else if (c < 0x20 || c > 0x3f) {
+        g_esc_state = 0;                          /* malformed: give up on it */
+    }                                             /* '?', '<' etc. private markers: skipped */
+    return true;
+}
+
 void fb_putchar(char c) {
+    if (ansi_consume(c)) {
+        fb_present();
+        return;
+    }
     putchar_raw(c);
     fb_present();                   /* the shell echoes each key: show it now */
 }

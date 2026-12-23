@@ -81,6 +81,13 @@ def read_ppm(path):
     return width, height, data[i:i + width * height * 3]
 
 
+def count_exact_color(path, rgb):
+    """Pixels in the screenshot that are exactly `rgb` (glyph strokes and solid cells alike)."""
+    width, height, px = read_ppm(path)
+    want = bytes(rgb)
+    return sum(1 for o in range(0, width * height * 3, 3) if px[o:o + 3] == want)
+
+
 def light_background_blocks(path):
     """Count pixels sitting in a solid light-coloured 3x3 block.
 
@@ -279,7 +286,7 @@ def main():
         "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:17070-:7070,hostfwd=tcp:127.0.0.1:17071-:7071,hostfwd=tcp:127.0.0.1:17072-:7072",
         "-device", "e1000,netdev=n0",
         # Graphics card: a virtio-gpu device, found by its PCI IDs. See docs/12-graphics.md.
-        "-device", "virtio-gpu-pci",
+        "-device", "virtio-gpu-pci,id=gpu0",
         "-display", "none",
         "-no-reboot",
     ]
@@ -405,6 +412,99 @@ def main():
         check("userland shell starts in ring 3", "userland shell (ring 3)")
         ser.send("echo ring3-ok\n")
         check("userland shell echo command", "\nring3-ok\n")
+        # Command prediction (docs/02-shell.md, "Userland shell"): the rest of the newest matching
+        # history line is drawn after the cursor and Right or Tab accepts it. `check` matches
+        # anywhere in the output, so each case is bracketed by two marker commands and the program
+        # output is counted inside that window. "sgq-o" is a prefix of the history line
+        # "echo sgq-one": accepting runs that line (prints sgq-one), not accepting prints sgq-o.
+        def window(first, last):
+            t = ser.text()
+            a = t.rfind(first)
+            b = t.find(last, a + 1)
+            return t[a:b] if a >= 0 and b > a else ""
+
+        ser.send("echo sgq-one\n")
+        check("userland shell runs the line the prediction will repeat", "\nsgq-one\n")
+        ser.send("echo mk-a\n")
+        check("marker a", "\nmk-a\n")
+        ser.send("echo sgq-o")
+        ser.send("\x1b[C")          # Right arrow: accept the predicted rest of the line
+        ser.send("\n")
+        ser.send("echo mk-b\n")
+        check("marker b", "\nmk-b\n")
+        w = window("\nmk-a\n", "\nmk-b\n")
+        check_true("userland shell: Right accepts a history prediction",
+                   w.count("\nsgq-one\n") == 1 and "\nsgq-o\n" not in w)
+        ser.send("echo sgq-o\n")    # Enter without accepting: only the typed text runs
+        ser.send("echo mk-c\n")
+        check("marker c", "\nmk-c\n")
+        w = window("\nmk-b\n", "\nmk-c\n")
+        check_true("userland shell: without accepting, only the typed text runs",
+                   w.count("\nsgq-o\n") == 1 and "\nsgq-one\n" not in w)
+        ser.send("echo sgq-o")
+        ser.send("\t")               # Tab accepts too
+        ser.send("\n")
+        ser.send("echo mk-d\n")
+        check("marker d", "\nmk-d\n")
+        w = window("\nmk-c\n", "\nmk-d\n")
+        check_true("userland shell: Tab accepts a history prediction",
+                   w.count("\nsgq-one\n") == 1 and "\nsgq-o\n" not in w)
+        # First word: no history line or built-in starts with "tr", so the name comes from /bin
+        # ("true" is the only match); Tab accepts it and the shell's spawn log line proves it ran.
+        ser.send("tr")
+        ser.send("\t")
+        ser.send("\n")
+        check("userland shell: Tab completes a command name from /bin", "[proc] spawn /bin/true", 60)
+        # Line editing (linenoise): Left then an insert edits mid-line, Ctrl-A then an insert edits at
+        # the start. The old line editor could only append, so these would print "ac" and run
+        # "Qecho". The words are unlike any history line so no hint can interfere.
+        ser.send("echo mk-e\n")
+        check("marker e", "\nmk-e\n")
+        ser.send("echo lq-ac\x1b[D\x1b[D")   # Left twice: the cursor sits before "ac"
+        ser.send("b")
+        ser.send("\n")
+        ser.send("echo lq-xyz\x01")            # Ctrl-A: cursor to the start of the line
+        ser.send("\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C")   # Right x5: past "echo "
+        ser.send("Q")
+        ser.send("\n")
+        ser.send("echo mk-f\n")
+        check("marker f", "\nmk-f\n")
+        w = window("\nmk-e\n", "\nmk-f\n")
+        check_true("userland shell: Left and insert edit the middle of a line", "\nlq-bac\n" in w)
+        check_true("userland shell: Ctrl-A and Right move the cursor, insert lands there", "\nQlq-xyz\n" in w)
+        # Console escape sequences (docs/02-shell.md): /bin/anstest prints grey, red and a green
+        # background with ANSI codes. The framebuffer console has to draw them as colours; the
+        # pixel counts below are of exactly the colours kernel/src/fb.c maps those codes to.
+        def screenshot(path):
+            try:
+                msock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                msock.connect(MONITOR_SOCK)
+                msock.sendall(f"screendump {path} gpu0\n".encode())   # the kernel draws on the GPU; the default display stays at the boot log
+                time.sleep(2.0)
+                msock.close()
+            except OSError:
+                pass
+            return os.path.exists(path)
+
+        base_ppm = os.path.join(OUTDIR, "shell-ansi-before.ppm")
+        ans_ppm = os.path.join(OUTDIR, "shell-ansi.ppm")
+        for stale in (base_ppm, ans_ppm):
+            if os.path.exists(stale):
+                os.unlink(stale)
+        have_base = screenshot(base_ppm)
+        ser.send("anstest\n")
+        check("anstest ran to the end", "ANSI-TEST end", 60)
+        time.sleep(1.0)
+        if have_base and screenshot(ans_ppm):
+            for label, rgb, need in (("ESC[90m draws grey text", (102, 102, 102), 30),
+                                     ("ESC[31m draws red text", (205, 49, 49), 30),
+                                     ("ESC[42m draws a green background", (13, 188, 121), 200)):
+                before = count_exact_color(base_ppm, rgb)
+                after = count_exact_color(ans_ppm, rgb)
+                check_true(f"console: {label} (pixels {before} -> {after})", after >= before + need)
+        else:
+            check_true("console: could not take screenshots for the escape-sequence check", False)
+
         # Userland file commands (the first slice of the ring-3 port): /bin programs
         # that the ring-3 shell spawns, using the same file system as the kernel shell.
         check_true("the file commands are installed under /bin", True)

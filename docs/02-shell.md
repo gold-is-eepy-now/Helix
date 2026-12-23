@@ -74,8 +74,57 @@ The shell talks to the kernel through these native syscalls:
 
 Built-ins: `echo`, `cat`, `write`, `heap`, `history`, `help`, `exit`. Any other
 word runs `/bin/<word>` as a child process, with the rest of the line as argv.
-Up and Down recall the last 16 lines. Typing `exit` returns to the kernel shell
+Up and Down recall the last 64 lines. Typing `exit` returns to the kernel shell
 with status 0.
+
+### Console escape sequences (0.5.107)
+
+Ring 3 writes raw bytes through `SYS_DEBUG_WRITE`. A serial terminal interprets escape sequences
+itself; the framebuffer console used to draw `ESC` as a glyph and print the rest as text. It now
+understands a small ANSI subset (`kernel/src/fb.c`, `ansi_consume`):
+
+| Sequence | Effect |
+| --- | --- |
+| `ESC [ n C` / `ESC [ n D` | cursor forward / back `n` cells (default 1), clamped to the line |
+| `ESC [ K`, `ESC [ 0 K` / `ESC [ 2 K` | erase to the end of the line / erase the whole line |
+| `ESC [ ... m` | `0` reset; `30-37`, `90-97` foreground; `40-47`, `100-107` background; `39`, `49` default; `1` and `22` ignored |
+
+Every other sequence (cursor position, `?25l`, `6n`, ...) is consumed silently, so it never prints as
+junk, and it does nothing. The state machine follows the published DEC ANSI parser diagram; the C is
+Helix's own, written because no small permissively licensed parser was found to adapt (I did not
+survey for one beyond the line-editor search). Checked under QEMU/TCG by `/bin/anstest` and pixel
+counts of the exact colours in a screenshot (`tests/shell-test.py`); cursor movement and erase were
+checked by eye on a screenshot, not by the suite. Not tried on real hardware.
+
+### Line editing and command prediction (0.5.116)
+
+The userland shell's line editor is **linenoise** (antirez and Pieter Noordhuis, BSD-2-Clause;
+revision `97d2850`), trimmed and adapted for Helix: `userspace/shell/linenoise.c`. The adaptation
+is derived by cutting and replacing named regions of the upstream file; every changed place is
+marked `HELIX:` and the header lists what was removed (multi-line and mask modes, termios,
+history files, the not-a-tty path) and what was added. The licence text is kept in
+`userspace/shell/LINENOISE-LICENSE` and `third-party/NOTICE`.
+
+Keys: Left, Right, Home, End, Delete, Backspace, Up/Down (history), Ctrl-A/B/E/F/K/U/W/T/D/P/N.
+Helix delivers arrows as single key codes (0x101 to 0x107), so the ESC-sequence parsing is replaced
+by a switch on those codes. The width is fixed at 80 columns.
+
+**Prediction** is in the style of zsh-autosuggestions (see `third-party/NOTICE`; idea only, no code
+copied). The text is drawn in grey after the cursor by linenoise's hint mechanism; the hint comes
+from `userspace/shell/suggest.c` (pure functions, 21 host checks in `tests/suggest-unit.c`):
+
+1. **History first:** the rest of the newest history line that starts with what you typed and is
+   longer than it. Type `echo hel` after running `echo hello` and the shell offers `lo`.
+2. **Then command names, for the first word only:** the shortest name from the built-ins and the
+   files in `/bin` that starts with what you typed (`tr` offers `ue`).
+
+**Right, End or Ctrl-E at the end of the line accepts it.** Tab on a first word cycles through the
+matching command names (shortest first); Tab anywhere else accepts the hint. Accepting the hint,
+the history accessors and the Helix key handling are Helix glue, not upstream code, and are marked
+as such. `suggest.c` is hand-written Helix code (the hint source); everything that edits the line
+is linenoise. QEMU/TCG only: checked by `tests/shell-test.py` (accept with Right and Tab, no
+accept, name completion, Left-then-insert, Ctrl-A-then-insert). The grey colour itself was seen in
+the serial byte stream (`ESC[0;90;49m`), not asserted in a screenshot by the suite.
 
 At boot the kernel installs `/bin/init`, `/bin/sh` and `/bin/args` on the root,
 starts `/bin/init` (PID 1), and `init` starts `/bin/sh`. The first prompt is
