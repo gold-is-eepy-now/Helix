@@ -2421,7 +2421,7 @@ static void open_app(app_t app) {
 }
 
 static void close_window(int i) {
-    if (i < 0 || !g_win[i].used) return;
+    if (i < 0 || i >= MAX_WIN || !g_win[i].used) return;   /* g_focus or a stale index may be out of range */
     klog_note(KLOG_DESKTOP, "[desktop] closed %s\n", g_app_names[g_win[i].app]);
     g_win[i].used = false;
     g_focus = -1;
