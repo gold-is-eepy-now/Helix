@@ -282,6 +282,7 @@ typedef struct {
 static window_t g_win[MAX_WIN];
 static editor_t g_ed;          /* the text the Text Editor window shows; one editor, one window */
 static int g_focus = -1;
+static int g_z[MAX_WIN] = { 0, 1, 2, 3 };   /* stacking order, bottom first (see z_slot) */
 static int g_icon_sel;
 static int g_menu_sel;
 static bool g_menu_open;
@@ -2233,13 +2234,31 @@ static void resize_move(int nx, int ny) {
     cursor_show();
 }
 
-/* Stacking order: the windows are drawn in slot order, except that the focused window is
- * drawn last, so it is on top. Clicks test the same order from the top down. k is the
- * position in that order (0 is the bottom). */
+/* Stacking order: g_z lists the window slots bottom first. A window is raised to the top
+ * when it is focused (clicked, opened, restored), and the others keep their order, so the
+ * stack is a real z-order rather than "the focused one on top of slot order". Clicks test
+ * the same order from the top down. k is the position in that order (0 is the bottom). */
 static int z_slot(int k) {
-    if (g_focus < 0 || g_focus == MAX_WIN - 1) return k;
-    if (k == MAX_WIN - 1) return g_focus;
-    return k < g_focus ? k : k + 1;
+    return g_z[k];
+}
+
+/* Move window i to the top of the stack; the others keep their order below it. */
+static void z_raise(int i) {
+    int at = -1;
+    for (int k = 0; k < MAX_WIN; k++) if (g_z[k] == i) at = k;
+    if (at < 0) return;
+    for (int k = at; k < MAX_WIN - 1; k++) g_z[k] = g_z[k + 1];
+    g_z[MAX_WIN - 1] = i;
+}
+
+/* Give window i the keyboard focus and raise it, as a click on it does. -1 focuses nothing. */
+static void focus_window(int i) {
+    if (i < 0 || i >= MAX_WIN) {
+        g_focus = -1;
+        return;
+    }
+    g_focus = i;
+    z_raise(i);
 }
 
 static void redraw(void) {
@@ -2361,7 +2380,7 @@ static void focus_next(void) {
     for (int step = 1; step <= MAX_WIN; step++) {
         int i = (g_focus + step) % MAX_WIN;
         if (g_win[i].used && !g_win[i].minimised) {
-            g_focus = i;
+            focus_window(i);
             return;
         }
     }
@@ -2384,7 +2403,7 @@ static void open_app(app_t app) {
     for (int i = 0; i < MAX_WIN; i++) {
         if (g_win[i].used && g_win[i].app == app) {
             g_win[i].minimised = false;   /* already open: bring it back and forward */
-            g_focus = i;
+            focus_window(i);
             return;
         }
     }
@@ -2402,7 +2421,7 @@ static void open_app(app_t app) {
         g_win[i].h = app == APP_TERMINAL ? 330 : app == APP_EDITOR ? 280 : app == APP_BROWSER ? 340 :
                      app == APP_MYCOMP ? 320 : app == APP_SETTINGS ? 300 :
                      app == APP_NETWORK ? 280 : 250;
-        g_focus = i;
+        focus_window(i);
         build_content(app);
         if (app == APP_MYCOMP) exp_init();   /* opens at the root of the volume */
     if (app == APP_NETWORK && g_net.out_n == 0) net_out("Type a host name or address, then press Enter.");
@@ -2420,17 +2439,13 @@ static void open_app(app_t app) {
     }
 }
 
+static int pick_focus(void);
+
 static void close_window(int i) {
     if (i < 0 || i >= MAX_WIN || !g_win[i].used) return;   /* g_focus or a stale index may be out of range */
     klog_note(KLOG_DESKTOP, "[desktop] closed %s\n", g_app_names[g_win[i].app]);
     g_win[i].used = false;
-    g_focus = -1;
-    for (int k = 0; k < MAX_WIN; k++) {
-        if (g_win[k].used && !g_win[k].minimised) {
-            g_focus = k;
-            break;
-        }
-    }
+    focus_window(pick_focus());          /* the next window down the stack takes the focus */
 }
 
 static void close_focused(void) {
@@ -2575,7 +2590,7 @@ static int pick_focus(void) {
 static void window_minimise(int i) {
     g_win[i].minimised = true;
     klog_note(KLOG_DESKTOP, "[desktop] minimised %s\n", g_app_names[g_win[i].app]);
-    g_focus = pick_focus();
+    focus_window(pick_focus());
 }
 
 /* Maximise fills the screen above the taskbar; a second press puts the window back. */
@@ -2598,21 +2613,21 @@ static void window_toggle_max(int i) {
         w->h = fb_height() - TASK_H;
         w->maximised = true;
     }
-    g_focus = i;
+    focus_window(i);
 }
 
 /* A taskbar button: restores a hidden window, hides the focused one, or focuses another. */
 static int taskbar_button(int i) {
     if (g_win[i].minimised) {
         g_win[i].minimised = false;
-        g_focus = i;
+        focus_window(i);
         return PTR_REDRAW;
     }
     if (g_focus == i) {
         window_minimise(i);
         return PTR_REDRAW;
     }
-    g_focus = i;
+    focus_window(i);
     return PTR_REDRAW;
 }
 
@@ -2624,10 +2639,10 @@ static void show_desktop(void) {
         for (int i = 0; i < MAX_WIN; i++) {
             if (g_win[i].used && !g_win[i].minimised) g_win[i].minimised = true;
         }
-        g_focus = -1;
+        focus_window(-1);
     } else {
         for (int i = 0; i < MAX_WIN; i++) if (g_win[i].used) g_win[i].minimised = false;
-        g_focus = pick_focus();
+        focus_window(pick_focus());
     }
 }
 
@@ -2800,7 +2815,7 @@ static int handle_click(int x, int y, uint32_t sh) {
             return PTR_REDRAW;
         }
         if (inside(x, y, w->x, w->y, w->w, 24)) {          /* title bar: drag, unless maximised */
-            g_focus = i;
+            focus_window(i);
             uint64_t now = time_uptime_ms();
             if (g_last_title_win == i && now - g_last_title_ms < 500) {   /* double-click */
                 g_last_title_win = -1;
@@ -2819,7 +2834,7 @@ static int handle_click(int x, int y, uint32_t sh) {
             return PTR_REDRAW;
         }
         if (!w->maximised && inside(x, y, w->x + w->w - 14u, w->y + w->h - 14u, 14, 14)) {   /* resize grip */
-            g_focus = i;
+            focus_window(i);
             g_resize = i;
             g_out_x = (int)w->x;
             g_out_y = (int)w->y;
@@ -2830,7 +2845,7 @@ static int handle_click(int x, int y, uint32_t sh) {
         }
         if (inside(x, y, w->x, w->y, w->w, w->h)) {
             bool refocus = g_focus != i;
-            g_focus = i;
+            focus_window(i);
             if (w->app == APP_EDITOR) editor_click(w, x, y);
             if (w->app == APP_BROWSER && !refocus && !menu_was_open &&
                 (browser_bar_click(w, x, y) || browser_page_click(w, x, y))) {
@@ -3475,6 +3490,7 @@ bool desktop_run(void) {
     g_term_follow = true;
     scroll_init(&g_term_scroll, 1u);
     g_focus = -1;
+    for (int k = 0; k < MAX_WIN; k++) g_z[k] = k;
     g_icon_sel = 0;
     g_menu_sel = 0;
     g_menu_open = false;
