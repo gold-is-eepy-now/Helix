@@ -1,91 +1,80 @@
-# userspace/
+# Native userspace
 
-Native Helix user-space programs and libraries.
+The kernel embeds a set of static ELF64 ring-3 programs from
+`userspace/bin/` into the boot image. At boot, the kernel installs those
+programs under `/bin`. The native shell is in `userspace/shell/`; the
+freestanding API library and C-library subset are in the top level of this
+directory and in `libc/`.
 
-Programs here target the **native object API**: they receive handles to objects
-and hold explicit capabilities, rather than Unix file descriptors and a root
-user.
+## Native runtime
 
-## Native API library (libhelix)
+`libhelix.c` / `libhelix.h` wrap Helix's native syscall ABI. The library is
+freestanding and is linked with the subset in `libc/`; it is not a complete
+POSIX libc.
 
-`libhelix.h` / `libhelix.c` wrap the kernel's native system-call interface
-(`int $0x80`, 7-register x86-64 ABI, see `kernel/src/syscall.h`) in a clean
-C API. Freestanding: no host libc, no dynamic allocation except what the
-kernel heap provides.
+The current API includes:
 
-| Area | Functions |
-|------|-----------|
-| Memory | `helix_alloc`, `helix_free`, `helix_map`, `helix_unmap`, `helix_brk` |
-| Handles | `helix_handle_get`, `helix_handle_duplicate`, `helix_handle_close`. `helix_handle_create` is refused: a process gets handles only from `helix_channel_create` and `helix_handle_duplicate` |
-| Objects | `helix_object_count`. `helix_object_lookup`, `helix_object_retain` and `helix_object_release` are refused or disabled (ids are not capabilities) |
-| Processes | `helix_exit`, `helix_yield`, `helix_sleep_ms`, `helix_uptime_ms`, `helix_thread_create` |
-| Channels | `helix_channel_create`, `helix_channel_send`, `helix_channel_recv` (handles and timeouts in ms; `HELIX_CHANNEL_WAIT_FOREVER`) |
-| I/O and strings | `helix_write_fd`, `helix_read_line`, `helix_strdup`, `helix_strlen`, `helix_strcmp`, `helix_strcat` |
-| Startup | `_start` (crt0: calls `main`, exits with its status) |
+| Area | Examples |
+| --- | --- |
+| Memory | allocation, mapping, unmapping and `brk` wrappers |
+| Handles | get, duplicate, close |
+| Channels | create, send, receive |
+| Processes | spawn, wait, exit, yield, sleep |
+| Shared memory | create a device-region-backed shared-memory object |
+| Device regions | map a granted region and inspect its physical address when the handle permits it |
+| I/O | console read/write and basic file operations |
+| C library | a freestanding subset of string, stdio, stdlib, time and related functions |
 
-Build it (from `runtime/`):
+The exact syscall numbers, signatures and rights are defined in
+`libhelix.h`, `kernel/src/syscall.h` and the subsystem documents. A handle
+cannot be created from an arbitrary object ID; user programs receive handles
+from kernel setup, channel creation or explicit inheritance.
 
-```sh
-make libhelix        # -> userspace/libhelix.a
-```
+## Programs embedded in the image
 
-Use it:
+The list of embedded programs is maintained as `USER_BIN_NAMES` in
+`kernel/Makefile`. It includes the native shell support tools and tests for
+arguments, environment, files, channels, concurrent processes, device
+capabilities, shared memory, FPU state, authority narrowing and ring-3
+preemption.
 
-```c
-#include "libhelix.h"
+Examples include:
 
-int main(int argc, char **argv)
-{
-    helix_write_fd(1, "hello from %s\n", "Helix");
-    void *p = helix_alloc(64);
-    helix_free(p);
-    helix_exit(0);
-}
-```
+- `/bin/ls`, `cat`, `mkdir`, `touch`, `cp`, `find` and `edit`
+- `/bin/ping` and `/bin/nslookup`
+- `/bin/conctest`, `/bin/shmtest`, `/bin/devtest`, `/bin/fputest`,
+  `/bin/authtest` and `/bin/preempttest`
+- `/bin/blksvc` and `/bin/vblkdrv`, which are driver/service experiments
 
-```sh
-gcc -ffreestanding -nostdlib -fno-pic -fno-pie -fno-stack-protector \
-    -std=gnu11 -O2 -I../userspace myapp.c ../userspace/libhelix.a -o myapp
-```
+These programs are built as static ELF64 binaries and embedded by the kernel
+build. Their presence does not mean every subsystem they test is complete.
 
-`helix_write_fd` supports `%s %d %u %c %p` and `ll`/`l` length prefixes only
-— it is not a full printf.
+## Additional applications in `apps/`
 
-## Test application
+`userspace/apps/` contains a separate set of optional application sources
+built by `make userspace-apps` through `runtime/Makefile`. They are not the
+same as the embedded `userspace/bin/` programs and are not automatically
+installed into the boot image by the kernel's `USER_BIN_NAMES` list.
 
-* `helix_test.c` — exercises every API group: alloc/free, object count,
-  handle create/close/duplicate/get, object lookup, strings, `brk`, write,
-  and yield. Prints `PASS` per group and `All tests passed.` at the end.
+These application sources are prototypes. For example, the current standalone
+browser source contains simulated example pages rather than a general web
+fetch/render engine; the desktop browser is a separate kernel-side application.
+The app list should be assessed individually rather than treated as a finished
+desktop application suite.
 
-## Test applications (apps/)
+## Build
 
-* dhcp.c — DHCP client for optional Ethernet driver
-* wifi.c — WiFi configuration tool for optional WiFi driver
-* wget.c — wget client utility
-* wav.c — WAV audio player for optional Sound driver
-* volume.c — Volume control utility for optional Sound driver
-* terminal.c — Simple terminal emulator
-* browser.c — Minimal web browser with HTML/CSS/JS support
-* cc.c — Simple C compiler
-* x11server.c — Minimal X11 server implementation
-* start-gui.c — Graphical application launcher (startx-like)
-* boxwm.c — Window manager (openbox-like DE starter)
+From the repository root:
 
-Build with:
 ```sh
 make userspace-apps
 ```
 
-The apps above target the Linux/BSD compatibility runtime (`runtime/`),
-which translates Linux syscalls to the native Helix ones. New native
-programs should link `libhelix.a` instead.
+To build the native library through the runtime Makefile:
 
-See [../ROADMAP.md](../ROADMAP.md) for the full plan.
+```sh
+make -C runtime libhelix
+```
 
-## Concurrent processes (M10)
-
-`helix_spawn_async(path, argv, envp, inherit, rights)` starts a process that runs alongside the
-caller and returns its pid; `helix_wait(pid)` blocks and returns its exit status. `inherit` is a
-handle the caller holds with DUPLICATE; the child receives it with `rights` (a subset) at
-`HELIX_INHERITED_HANDLE`. Scheduling is cooperative. See `docs/28-processes.md` and
-`bin/conctest.c`. (`helix_spawn` is the older run-and-wait call.)
+See [../ROADMAP.md](../ROADMAP.md) and the relevant documents under
+[../docs/](../docs/) for current test coverage and limitations.
