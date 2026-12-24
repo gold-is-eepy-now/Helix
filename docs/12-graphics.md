@@ -1,8 +1,11 @@
 # 12. Graphics
 
-Status: **steps 1–3 built and QEMU-tested.** When virtio-gpu is present, the kernel copies the
-GOP screen into a 1280x800 backing buffer, scans it out through virtio-gpu, and flushes only the
-changed rectangle after each draw. Without virtio-gpu the GOP framebuffer is used as before.
+Status: **virtio-GPU presentation and desktop composition are implemented and
+QEMU-tested.** When virtio-gpu is present, Helix creates a 2D resource, attaches
+a backing buffer, scans it out, transfers changed rectangles and flushes them.
+The desktop uses off-screen layers and a compositor with a back buffer and
+damage tracking. Without a usable virtio-GPU path, drawing falls back to the
+GOP framebuffer. Physical-GPU validation is not claimed.
 
 ## Steps
 
@@ -11,7 +14,7 @@ changed rectangle after each draw. Without virtio-gpu the GOP framebuffer is use
 | 1 | virtio 1.0 PCI transport (`virtio.c`): capabilities, 64-bit BARs, feature negotiation, split virtqueue; virtio-gpu `GET_DISPLAY_INFO` (`virtio_gpu.c`); shell command `gpu` | built, QEMU-tested |
 | 2 | virtio-gpu 2D resource: `RESOURCE_CREATE_2D`, `RESOURCE_ATTACH_BACKING`, `SET_SCANOUT` | built, QEMU-tested |
 | 3 | `TRANSFER_TO_HOST_2D` and `RESOURCE_FLUSH`: draw into a resource, flush the changed rectangle to the screen; a display interface above GOP and virtio | built, QEMU-tested (`fb.c` dirty rectangle, `fb_present`) |
-| 4 | Desktop drawing through the new interface, with double buffering | not started |
+| 4 | Desktop layer composition, back buffer and presentation through the framebuffer/virtio-GPU interface | implemented, QEMU-tested; fallback path remains |
 
 ## Step 1: how the transport works
 
@@ -50,7 +53,7 @@ changed rectangle after each draw. Without virtio-gpu the GOP framebuffer is use
 - **Start menu:** two columns. The programs column has Pinned, Recent and All Programs, plus a search box that filters by name. The places column has My Computer, Network, Settings, About Helix, and Shut Down. Arrow keys move within a column and switch columns with Left and Right. Typing searches; Esc closes.
 - **Desktop menu:** right-click on empty desktop opens Refresh, Settings and About Helix. Any key or click closes it.
 - **Windows:** minimise, maximise and restore buttons in the title bar. Maximise fills the screen above the taskbar. Each window casts a solid two-layer shadow.
-- **Not done:** blur and translucency (no backbuffer), User and Documents places, window resizing, glossy application icons, and per-application styling beyond the window chrome.
+- **Not done:** blur, persistent wallpaper/theme preferences, User and Documents places, and a complete application-level graphics toolkit. The compositor supports per-pixel alpha, layer opacity, translucent window frames and soft shadows; window resizing is implemented. The visual style and effects remain a work in progress.
 - **Checked on screen:** `tests/wallpaper-shots.py` boots the image under QEMU without virtio-gpu, signs in, opens Settings and presses `w` through all 13 entries, taking a screendump of each. The photos are in `build/wallpapers/` (one PNG per entry plus `contact-sheet.png`); each Settings window names the wallpaper shown. The accelerator is whatever QEMU chooses by default (software emulation here), and the run is not a test on real hardware. With virtio-gpu present, screendumps show only the boot log, so the photos do not cover the virtio display path.
 - **Checked:** QEMU screendumps of each theme, the Start menu, the desktop menu, minimise, maximise and Show Desktop. The shell suite (180 checks), USB suite (36/36) and HID unit tests pass.
 - **Window controls, 0.5.59 (QEMU-tested only):** double-clicking a title bar within 500 ms toggles maximise. The bottom-right grip resizes a window (minimum 200x120) with an outline, like the move. Alt+Tab focuses the next shown window; Alt+F4 closes the focused one. The keyboard driver (`keyboard.c`) turns these into `SHELL_KEY_ALT_TAB` and `SHELL_KEY_ALT_F4`. USB keyboards do not send these yet. Alt+Tab has no switcher overlay yet.
