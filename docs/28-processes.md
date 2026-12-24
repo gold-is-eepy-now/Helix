@@ -124,9 +124,10 @@ exception, or one with no process running, still panics (it is a kernel bug).
 `faulttest` (`/bin/faultprog`) checks page faults (NULL, kernel address, stack overflow), #UD, #GP
 (privileged instruction, port I/O) and #DE, each next to a healthy neighbour: the right status, the
 right fault address, the neighbour finishing normally, a new process running afterwards, and no
-growth in frames, heap or objects (2156 frames before and after). Not covered: a process that never
-faults but spins forever (ring-3 is not preempted), double faults, faults inside a system call on
-the process's behalf, and machine checks.
+growth in frames, heap or objects (2156 frames before and after). Not covered by
+this fault test: long-running CPU-bound scheduling (covered separately by
+`/bin/preempttest`), double faults, faults inside a system call on the
+process's behalf, and machine checks.
 
 Turning on kernel preemption exposed a worse bug, fixed in the same change. The loader
 (`proc_build`, the setup half of `launch`, `usermode_run_test`) switches into the new process's
@@ -155,8 +156,10 @@ paths; with reaping disabled 7 of its 9 checks fail.
 `thread_create_for(entry, stack, user_data)` sets the process pointer before the thread is visible:
 `spawn_async` used to set it afterwards, so a timer tick in that gap could start the child with no
 process. Still open: a process that faults in ring 3 is handled by the exception path, not audited
-here; the 32 KiB async-process stacks are now recycled, but a process that is never waited for keeps
-its `proc_t` (zombie cleanup is the next item).
+here. Async-process kernel stacks are recycled through the thread reaper.
+Finished process records that nobody waits for can remain until the
+async-process table fills; a later spawn then reclaims the oldest finished,
+unclaimed record (see "Zombie reclaim" above).
 
 `heaptest` runs three kernel threads that allocate, fill, verify and free random-size blocks for a
 few seconds and checks: real preemptions happened, no block was handed to two threads, and the
