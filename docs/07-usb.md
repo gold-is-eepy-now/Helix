@@ -49,13 +49,12 @@ iMac exposes UHCI companions is still unconfirmed. See
 > EHCI driver is needed. Since December 2026 `usb_host.c` no longer resets EHCI controllers unless a UHCI
 > companion exists. Not confirmed on the machine.
 
-We do not try to drive EHCI for devices, because most of the things that
-matter on that machine are not high-speed. Instead `usb_host.c` resets each
-EHCI controller. A reset controller gives every port to its companions, and
-UHCI then drives all of them. The cost is that a high-speed device is
-enumerated at full speed. That is slower, but a keyboard and mouse do not
-notice, and it removes the need for split transactions (the transaction
-translator) in the first version.
+There is no native EHCI transfer engine yet. When `usb_host.c` finds UHCI
+companions for an EHCI controller, it performs the legacy handoff and resets
+that EHCI controller so its ports can be owned by those companions. If no
+UHCI companion exists, the EHCI controller is left alone rather than being
+reset blindly. UHCI then drives the ports it can see. This is a QEMU-tested
+handoff strategy, not proof of the iMac's physical port routing.
 
 ## The chipset layout we test against
 
