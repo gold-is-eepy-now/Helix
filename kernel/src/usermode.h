@@ -42,8 +42,10 @@ int64_t usermode_spawn_env(const char *path, int argc, const char *const *argv,
 
 /* Start the program at `path` as a new process that runs concurrently with the caller, and
  * return its pid (or -1 if it could not be started, -2 if the file is not an executable).
- * Call it from a system call: the new process runs when the caller blocks, yields or exits
- * (processes are scheduled cooperatively). argv and envp are as for usermode_spawn_env.
+ * Call it from a system call: the new process is scheduled alongside the caller. Ring-3
+ * execution is timer-preempted; blocking, yielding or exiting also lets another thread run.
+ * Kernel execution on behalf of a process is not generally preempted. argv and envp are as
+ * for usermode_spawn_env.
  *
  * `inherit`, when not 0, is a handle in the caller's table that the child receives, with the
  * rights `rights`: the caller must hold OBJECT_RIGHT_DUPLICATE on it and `rights` must be a
