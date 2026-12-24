@@ -3,7 +3,10 @@
 Screenshots of the `Dev` branch (version 0.5.98-dev.20261217), taken from one scripted QEMU boot.
 Everything here was observed in that run; nothing has been run on real hardware.
 
-The desktop comes from `docs/23-desktop.md` on `desktop-test`; this branch is `Dev` at d813531.
+The desktop implementation was originally brought over from `docs/23-desktop.md`
+on `desktop-test`. At the time these screenshots were captured, the Dev
+snapshot was recorded as `d813531`; the current Dev branch has advanced since
+then.
 
 ## Boot and first boot
 
