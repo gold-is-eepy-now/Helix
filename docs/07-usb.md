@@ -36,9 +36,12 @@ USB 2.0 has two kinds of host controller in a PC chipset:
   companion takes over.
 
 A keyboard, a mouse, and a hub are almost always full- or low-speed, so on an
-Intel PCH they are visible only through UHCI. Intel's 2009/2010 chipsets
-(the **Ibex Peak** PCH in the iMac 11,2) have two EHCI controllers and **six**
-UHCI companions, and no xHCI at all. So the iMac needs a UHCI driver.
+Intel PCH they are visible only through UHCI. The QEMU test deliberately emulates an ICH9-style arrangement with EHCI
+controllers and UHCI companions. Do not assume that this proves the iMac 11,2
+has the same topology. The Intel 5 Series / 3400 documentation points to two
+EHCI controllers and an integrated rate-matching hub; whether the specific
+iMac exposes UHCI companions is still unconfirmed. See
+[the source audit](35-input-usb-audit.md).
 
 > **Correction pending hardware.** The "six UHCI companions" statement above is doubtful. The Intel 5 Series /
 > 3400 datasheet lists two EHCI controllers and an integrated rate-matching hub, and no UHCI controller (see
@@ -62,9 +65,10 @@ translator) in the first version.
   complex     EHCI 00:1a.7 ── ports 1..6 ── UHCI 00:1a.0, 1a.1, 1a.2 (companions)
 ```
 
-Helix's driver sees the same thing a real Intel PCH shows: each UHCI controller
-has two root ports. The iMac's rear USB ports and the keyboard's internal hub
-sit behind these.
+In the QEMU test topology, each emulated UHCI controller has two root ports.
+This is a test arrangement, not a verified map of the iMac's rear ports or
+internal keyboard hub. The real controller IDs and routing still need to be
+confirmed on the machine.
 
 The QEMU test (`tests/usb-test.py`) builds exactly this topology with
 `ich9-usb-ehci1/2` and `ich9-usb-uhci1..6`.
@@ -160,9 +164,10 @@ Boot keyboards do not auto-repeat. `usb_hid.c` repeats a held key itself, after
 500 ms, every 33 ms, the same timing a PC BIOS uses. Caps Lock toggles on the
 press edge of its usage.
 
-A boot mouse sends `buttons, dx, dy` (dx and dy are signed bytes). We accumulate
-motion between reads. Nothing consumes it yet; that is a design decision (see
-*Not yet*).
+A boot mouse sends button state and signed movement deltas. The HID decoder
+publishes pointer events through the input-device subsystem, and the desktop
+uses those events to move the pointer. Wheel data is decoded into an input
+event, but desktop wheel scrolling is not implemented.
 
 `keyboard_read_event` (in `keyboard.c`) now calls `usb_host_poll()` first, then
 takes a USB event if there is one, and only then reads the PS/2 port. On a
@@ -236,8 +241,10 @@ Run by `make test`:
   internal hub have not been tried.
 - **Hot-plug and hub status changes.** Devices are found at boot. We do not poll
   the hub's status-change interrupt endpoint.
-- **Full-speed only.** Because EHCI is reset, high-speed devices run at full
-  speed, and there is no transaction translator support.
+- **No native EHCI transfer engine.** Where an EHCI controller has UHCI
+  companions, the current code can hand ports to those companions; devices
+  handled through UHCI run at full/low speed. High-speed operation through
+  EHCI and transaction-translator support are not implemented.
 - **Nested hubs** are written but only one hub level is tested in QEMU.
 - **Mouse scrolling.** Motion and buttons drive the desktop pointer; the wheel
   byte is not used.
@@ -245,8 +252,9 @@ Run by `make test`:
   HID report/error counts, refreshed twice a second. Use it to check the iMac
   without a keyboard.
 - **Function keys** (F1–F12) and keypad keys are not mapped.
-- **Storage** is not on this stack. The earlier xHCI/EHCI storage code from the
-  other tree has not been merged into this one.
+- **USB storage is read-only.** A Bulk-Only Transport mass-storage path exists
+  for QEMU test devices; it is not a general writable storage stack. See
+  [docs/22-usb-storage.md](22-usb-storage.md).
 
 ## Boot diagnostic: controllers in PCI config space
 
