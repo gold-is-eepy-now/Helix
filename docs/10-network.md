@@ -47,6 +47,21 @@ MMIO registers are mapped with `vmm_map` and the cache-disable bit, the same way
 the USB host controller maps its registers. QEMU does not check the caching
 attribute, but real hardware does, so the cache-disable bit is set deliberately.
 
+## TLS 1.3 cryptography experiment
+
+The source tree also contains SHA-256, HKDF, X25519, ChaCha20-Poly1305,
+TLS-record helpers and a transport-agnostic TLS 1.3 client handshake state
+machine. This is **not an HTTPS implementation**:
+
+- `net_http.c` explicitly rejects `https://` URLs.
+- The TLS client parses Certificate and CertificateVerify messages but does
+  not verify the certificate chain or signature.
+- The client withholds application keys until an external verifier calls
+  `tls13_client_authenticate()`; that verifier and a TCP/TLS transport
+  integration are not present.
+- The TLS code must be treated as experimental cryptographic work, not as
+  authenticated or production-ready secure networking.
+
 ## Stages
 
 1. **e1000 driver — built and QEMU-tested.** Code: `kernel/src/e1000.c`. Finds
