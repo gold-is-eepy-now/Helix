@@ -1,7 +1,9 @@
 # 10 — Network stack
 
-Status: **in progress** (M12). Stages 1–4 and 6–7 are built and QEMU-tested; stage 5 is partly checked (see there). Stages below are marked as they are built and
-tested. Nothing here is implemented until its stage says so.
+Status: **in progress** (M12). The e1000, ARP, IPv4/ICMP, UDP/DNS, DHCP,
+TCP client/listener, loss recovery and plain-HTTP client paths have QEMU test
+coverage. This is a polling implementation with documented protocol limits;
+it is not a complete or hardware-validated network stack.
 
 ## Goal
 
@@ -96,7 +98,7 @@ attribute, but real hardware does, so the cache-disable bit is set deliberately.
    lease time. Kernel command `dhcp`. Test: `dhcp` gets `10.0.2.15` from QEMU's server.
    Not done: it runs when asked, not at boot; no renewal or rebinding (the lease time is
    reported, not counted down); no ring-3 `dhcp`.
-8. **TCP — built and QEMU-tested (client only).** Code: `net_tcp.c`, `net_tcp.h`.
+8. **TCP — built and QEMU-tested (client and single-connection listener).** Code: `net_tcp.c`, `net_tcp.h`.
    Active opens only: `net_tcp_connect` sends SYN with a 1400-byte MSS and waits for SYN-ACK
    (retrying the SYN once a second). Four connection slots. Each slot has an 8 KB receive
    ring, and the window it advertises is the free space in that ring. Sends go out in
@@ -150,29 +152,33 @@ attribute, but real hardware does, so the cache-disable bit is set deliberately.
    a closed port (`connect failed`), a name that does not exist (`no such host`), and an
    `https://` address (refused). Checked by hand against a local Python server: a plain page
    (200, 527 bytes), a 302 redirect (reported), and a chunked reply (42 bytes, decoded).
-   Not done: https, keep-alive, cookies, compression, and redirects in the kernel command
-   (the Browser follows them, `fetch` only reports them).
-10. **Browser window — built and QEMU-tested (plain http:// only).** Code: `desktop.c`
-   (the Browser app), `html_text.c` (tag stripping). Address bar, status line, and the page as
-   plain text. Text is wrapped at 54 columns, breaking at spaces. Verified in QEMU with
-   screenshots: an address on a local server loads and shows the text; a redirect is followed
-   and the address bar shows the final address. Limits: the text is capped at 64 KB and the raw
-   response at 256 KB; no images, no CSS, no layout beyond line breaks; the fetch blocks the
-   desktop while it waits. Nothing in the test suite opens the window: this part is checked by
-   hand.
+   Not done: HTTPS/TLS integration, keep-alive, cookies and compression. The kernel
+   `fetch` command reports redirects; the desktop Browser follows supported
+   redirects.
+10. **Desktop Browser — built and QEMU-tested (plain HTTP only).** The Browser
+   is part of the kernel desktop, not the separate prototype in
+   `userspace/apps/browser.c`. It fetches plain HTTP pages, renders text, follows
+   supported redirects and provides numbered links plus basic BMP/PPM image
+   display. It is not a modern HTML engine: there is no CSS layout, JavaScript
+   runtime, HTTPS, or broad web-standards support. Network fetches are blocking
+   operations and can stall desktop interaction while waiting. The desktop
+   browser has been checked manually under QEMU; the automated network tests
+   primarily exercise the lower-level stack and HTTP client.
 
-## Known limits (stages 1–8)
+## Known limits
 
 - One interface, one static address, no routing table beyond "the subnet, else
   the gateway".
 - No IP fragmentation. Packets larger than the MTU are dropped with a log line.
-- No retransmission. A ping that gets no reply times out. DNS retries its query twice.
+- ICMP echo has no retransmission: a ping that gets no reply times out. DNS
+  retries its query. TCP has its own limited retransmission and congestion
+  recovery, but it is not a complete modern TCP implementation.
 - UDP checksums are not computed or checked. A datagram to a port nobody bound is dropped
   silently (no ICMP port unreachable).
 - DHCP has no renewal, so the lease expires silently after its time.
 - No DNS cache. No ARP aging.
-- Polling only, so a ping spins the CPU while it waits. Acceptable until the
-  scheduler can block on the device.
+- Device/network polling remains in use; some waits block through the thread
+  scheduler, but this is not an interrupt-driven network stack.
 - Not tested on real hardware.
 
 ## Tests
