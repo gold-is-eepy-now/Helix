@@ -16,6 +16,7 @@
 #include "block_device.h"
 #include "console.h"
 #include "heap.h"
+#include "thread.h"
 #include "kstring.h"
 
 #define EXT4_SUPER_OFF 1024u
@@ -231,8 +232,45 @@ ext4_fs_t *ext4_get_current(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Locking                                                             */
+/* ------------------------------------------------------------------ */
+
+/* Helix has one CPU, so what can interleave two ext4 operations is a timer tick that switches
+ * threads. ext4 shares state that no single call can protect: the static sector buffer in dev_io,
+ * the cached superblock, group descriptors and inode in the fs structure, and read-modify-write
+ * sequences on bitmaps. Every public entry point therefore runs with thread preemption off
+ * (a nesting counter, thread_preempt_disable/enable), so one operation finishes before another
+ * thread's begins. Nothing inside ext4 blocks or yields (the block devices it sits on are
+ * polled), so no other thread can enter in the meantime either. Interrupts stay enabled.
+ * ext4_readdir's callback may call back into ext4; the counter nests. Cost: other threads wait
+ * for a whole operation, not just a sector. */
+static void ext4_lock(void) { thread_preempt_disable(); }
+static void ext4_unlock(void) { thread_preempt_enable(); }
+
+static bool ext4_create_locked(ext4_fs_t *fs, uint64_t dir_ino, const char *name, uint16_t mode, uint64_t *out_ino);
+static bool ext4_mkdir_locked(ext4_fs_t *fs, uint64_t dir_ino, const char *name, uint16_t mode, uint64_t *out_ino);
+static bool ext4_unlink_locked(ext4_fs_t *fs, uint64_t dir_ino, const char *name, bool as_dir);
+static bool ext4_truncate_locked(ext4_fs_t *fs, uint64_t ino, uint64_t size);
+static uint64_t ext4_read_locked(ext4_fs_t *fs, uint64_t ino, uint64_t offset, void *buf, uint64_t len);
+static uint64_t ext4_write_locked(ext4_fs_t *fs, uint64_t ino, uint64_t offset, const void *buf, uint64_t len);
+static bool ext4_lookup_locked(ext4_fs_t *fs, uint64_t dir_ino, const char *name, ext4_stat_t *out);
+static uint64_t ext4_readdir_locked(ext4_fs_t *fs, uint64_t dir_ino, ext4_dirent_cb cb, void *ctx);
+static bool ext4_stat_locked(ext4_fs_t *fs, uint64_t ino, ext4_stat_t *out);
+
+/* ------------------------------------------------------------------ */
 /* Byte-level device IO                                                */
 /* ------------------------------------------------------------------ */
+
+/* Test-only, like HEAP_RACE_PROBE. Built with -DEXT4_RACE_PROBE, dev_io spins for a few timer
+ * ticks while the shared sector buffer holds a half-finished transfer, so a missing lock shows up
+ * every run instead of one run in many. Normal builds compile it away. */
+#ifdef EXT4_RACE_PROBE
+static void ext4_race_probe(void) {
+    for (volatile uint32_t i = 0; i < 400000u; i++) { }
+}
+#else
+#define ext4_race_probe() ((void)0)
+#endif
 
 static bool dev_io(ext4_fs_t *fs, uint64_t off, void *buf, uint64_t len,
                    bool write) {
@@ -256,10 +294,12 @@ static bool dev_io(ext4_fs_t *fs, uint64_t off, void *buf, uint64_t len,
         } else {
             if (write) {
                 if (block_device_read(fs->dev, lba, sector, 1) != 1) return false;
+                ext4_race_probe();
                 memcpy(sector + skip, p, chunk);
                 if (block_device_write(fs->dev, lba, sector, 1) != 1) return false;
             } else {
                 if (block_device_read(fs->dev, lba, sector, 1) != 1) return false;
+                ext4_race_probe();
                 memcpy(p, sector + skip, chunk);
             }
         }
@@ -1062,9 +1102,14 @@ static void free_inode_number(ext4_fs_t *fs, uint64_t ino) {
 
 typedef bool (*dent_cb_t)(ext4_fs_t *fs, ext4_dent_t *d, void *ctx);
 
-/* Walk every entry of a directory, unused slots included. */
+/* Walk the entries of a directory. With include_unused the callback also sees unused slots
+ * (inode 0, name_len 0) so that dir_add_entry can reuse them; every other caller wants only live
+ * entries. Before this flag existed unused slots were never delivered, so the slot left by
+ * deleting the first entry of a directory block was never reused and each create after such a
+ * delete grew the directory by a block (found by ext4stress, which saw free space fall by four
+ * blocks per create/delete cycle). */
 static bool dir_walk(ext4_fs_t *fs, uint64_t dir_ino, ext4_inode_t *in,
-                     dent_cb_t cb, void *ctx) {
+                     dent_cb_t cb, void *ctx, bool include_unused) {
     uint64_t size = inode_size_of(in);
     uint32_t bs = fs->block_size;
     uint32_t blocks = (uint32_t)((size + bs - 1) / bs);
@@ -1081,7 +1126,7 @@ static bool dir_walk(ext4_fs_t *fs, uint64_t dir_ino, ext4_inode_t *in,
             uint32_t ino = *(uint32_t *)(blk + off);
             uint8_t nlen = blk[off + 6];
             if (rec < 8 || rec % 4 != 0 || off + rec > bs) break;
-            if (ino != 0 && nlen > 0) {
+            if ((ino != 0 && nlen > 0) || (include_unused && ino == 0)) {
                 ext4_dent_t d;
                 memset(&d, 0, sizeof(d));
                 d.logical = logical;
@@ -1128,7 +1173,9 @@ typedef struct {
 static bool find_name_cb(ext4_fs_t *fs, ext4_dent_t *d, void *vctx) {
     (void)fs;
     find_ctx_t *c = vctx;
-    if (d->name_len == c->nlen && memcmp(d->name, c->name, c->nlen) == 0) {
+    /* An unused slot (inode 0) can still carry the old name and length of the entry that was
+     * deleted there, so only a live entry may count as a match. */
+    if (d->inode != 0 && d->name_len == c->nlen && memcmp(d->name, c->name, c->nlen) == 0) {
         c->found = true;
         c->ino = d->inode;
         c->ftype = d->ftype;
@@ -1176,7 +1223,7 @@ static bool dir_add_entry(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
     memset(&c, 0, sizeof(c));
     c.name = name;
     c.nlen = nlen;
-    dir_walk(fs, dir_ino, dir, find_name_cb, &c);
+    dir_walk(fs, dir_ino, dir, find_name_cb, &c, true);
     if (c.found) return false;
 
     uint32_t need = 8u + ((nlen + 3u) & ~3u);
@@ -1378,11 +1425,11 @@ static bool dir_is_empty(ext4_fs_t *fs, uint64_t dir_ino) {
     ext4_inode_t dir;
     if (!inode_load(fs, dir_ino, &dir)) return false;
     empty_ctx_t c = { .except_ino = dir_ino, .entries = 0 };
-    dir_walk(fs, dir_ino, &dir, empty_cb, &c);
+    dir_walk(fs, dir_ino, &dir, empty_cb, &c, false);
     return c.entries == 0;
 }
 
-bool ext4_create(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
+static bool ext4_create_locked(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
                  uint16_t mode, uint64_t *out_ino) {
     uint8_t nlen;
     if (fs == NULL || fs->read_only || !name_valid(name, &nlen)) return false;
@@ -1410,7 +1457,7 @@ bool ext4_create(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
     return true;
 }
 
-bool ext4_mkdir(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
+static bool ext4_mkdir_locked(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
                 uint16_t mode, uint64_t *out_ino) {
     uint8_t nlen;
     if (fs == NULL || fs->read_only || !name_valid(name, &nlen)) return false;
@@ -1497,7 +1544,7 @@ bool ext4_mkdir(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
     return true;
 }
 
-bool ext4_unlink(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
+static bool ext4_unlink_locked(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
                  bool as_dir) {
     uint8_t nlen;
     if (fs == NULL || fs->read_only || !name_valid(name, &nlen)) return false;
@@ -1542,7 +1589,7 @@ bool ext4_unlink(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
     return true;
 }
 
-bool ext4_truncate(ext4_fs_t *fs, uint64_t ino, uint64_t size) {
+static bool ext4_truncate_locked(ext4_fs_t *fs, uint64_t ino, uint64_t size) {
     if (fs == NULL || fs->read_only) return false;
     ext4_inode_t probe;
     if (!inode_load(fs, ino, &probe)) return false;
@@ -1559,7 +1606,7 @@ bool ext4_truncate(ext4_fs_t *fs, uint64_t ino, uint64_t size) {
 /* File data                                                           */
 /* ------------------------------------------------------------------ */
 
-uint64_t ext4_read(ext4_fs_t *fs, uint64_t ino, uint64_t offset, void *buf,
+static uint64_t ext4_read_locked(ext4_fs_t *fs, uint64_t ino, uint64_t offset, void *buf,
                    uint64_t len) {
     if (fs == NULL || buf == NULL || len == 0) return 0;
     ext4_inode_t probe;
@@ -1593,7 +1640,7 @@ uint64_t ext4_read(ext4_fs_t *fs, uint64_t ino, uint64_t offset, void *buf,
     return done;
 }
 
-uint64_t ext4_write(ext4_fs_t *fs, uint64_t ino, uint64_t offset,
+static uint64_t ext4_write_locked(ext4_fs_t *fs, uint64_t ino, uint64_t offset,
                     const void *buf, uint64_t len) {
     if (fs == NULL || buf == NULL || len == 0) return 0;
     if (fs->read_only) return 0;
@@ -1635,7 +1682,7 @@ uint64_t ext4_write(ext4_fs_t *fs, uint64_t ino, uint64_t offset,
     return done;
 }
 
-bool ext4_lookup(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
+static bool ext4_lookup_locked(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
                  ext4_stat_t *out) {
     uint8_t nlen;
     if (fs == NULL || !name_valid(name, &nlen)) return false;
@@ -1647,7 +1694,7 @@ bool ext4_lookup(ext4_fs_t *fs, uint64_t dir_ino, const char *name,
     memset(&c, 0, sizeof(c));
     c.name = name;
     c.nlen = nlen;
-    dir_walk(fs, dir_ino, &dir, lookup_cb, &c);
+    dir_walk(fs, dir_ino, &dir, lookup_cb, &c, false);
     if (c.found && out) *out = c.st;
     return c.found;
 }
@@ -1675,7 +1722,7 @@ static bool readdir_cb(ext4_fs_t *fs, ext4_dent_t *d, void *vctx) {
     return true;
 }
 
-uint64_t ext4_readdir(ext4_fs_t *fs, uint64_t dir_ino, ext4_dirent_cb cb,
+static uint64_t ext4_readdir_locked(ext4_fs_t *fs, uint64_t dir_ino, ext4_dirent_cb cb,
                       void *ctx) {
     if (fs == NULL) return 0;
     ext4_inode_t dir;
@@ -1684,11 +1731,11 @@ uint64_t ext4_readdir(ext4_fs_t *fs, uint64_t dir_ino, ext4_dirent_cb cb,
 
     readdir_ctx_t rc = { .user_cb = cb, .user_ctx = ctx, .count = 0,
                          .stop = false };
-    dir_walk(fs, dir_ino, &dir, readdir_cb, &rc);
+    dir_walk(fs, dir_ino, &dir, readdir_cb, &rc, false);
     return rc.count;
 }
 
-bool ext4_stat(ext4_fs_t *fs, uint64_t ino, ext4_stat_t *out) {
+static bool ext4_stat_locked(ext4_fs_t *fs, uint64_t ino, ext4_stat_t *out) {
     if (fs == NULL || out == NULL) return false;
     ext4_inode_t in;
     if (!inode_load(fs, ino, &in)) return false;
@@ -2187,4 +2234,69 @@ bool ext4_format(block_device_t *dev) {
     console_write(" inodes)\n");
 
     return true;
+}
+
+/* ---- Public entry points: each runs one _locked operation with preemption off ---- */
+
+bool ext4_create(ext4_fs_t *fs, uint64_t dir_ino, const char *name, uint16_t mode, uint64_t *out_ino) {
+    ext4_lock();
+    bool r = ext4_create_locked(fs, dir_ino, name, mode, out_ino);
+    ext4_unlock();
+    return r;
+}
+
+bool ext4_mkdir(ext4_fs_t *fs, uint64_t dir_ino, const char *name, uint16_t mode, uint64_t *out_ino) {
+    ext4_lock();
+    bool r = ext4_mkdir_locked(fs, dir_ino, name, mode, out_ino);
+    ext4_unlock();
+    return r;
+}
+
+bool ext4_unlink(ext4_fs_t *fs, uint64_t dir_ino, const char *name, bool as_dir) {
+    ext4_lock();
+    bool r = ext4_unlink_locked(fs, dir_ino, name, as_dir);
+    ext4_unlock();
+    return r;
+}
+
+bool ext4_truncate(ext4_fs_t *fs, uint64_t ino, uint64_t size) {
+    ext4_lock();
+    bool r = ext4_truncate_locked(fs, ino, size);
+    ext4_unlock();
+    return r;
+}
+
+uint64_t ext4_read(ext4_fs_t *fs, uint64_t ino, uint64_t offset, void *buf, uint64_t len) {
+    ext4_lock();
+    uint64_t r = ext4_read_locked(fs, ino, offset, buf, len);
+    ext4_unlock();
+    return r;
+}
+
+uint64_t ext4_write(ext4_fs_t *fs, uint64_t ino, uint64_t offset, const void *buf, uint64_t len) {
+    ext4_lock();
+    uint64_t r = ext4_write_locked(fs, ino, offset, buf, len);
+    ext4_unlock();
+    return r;
+}
+
+bool ext4_lookup(ext4_fs_t *fs, uint64_t dir_ino, const char *name, ext4_stat_t *out) {
+    ext4_lock();
+    bool r = ext4_lookup_locked(fs, dir_ino, name, out);
+    ext4_unlock();
+    return r;
+}
+
+uint64_t ext4_readdir(ext4_fs_t *fs, uint64_t dir_ino, ext4_dirent_cb cb, void *ctx) {
+    ext4_lock();
+    uint64_t r = ext4_readdir_locked(fs, dir_ino, cb, ctx);
+    ext4_unlock();
+    return r;
+}
+
+bool ext4_stat(ext4_fs_t *fs, uint64_t ino, ext4_stat_t *out) {
+    ext4_lock();
+    bool r = ext4_stat_locked(fs, ino, out);
+    ext4_unlock();
+    return r;
 }

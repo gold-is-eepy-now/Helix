@@ -16,6 +16,10 @@
 #include "net.h"
 #include "net_dns.h"
 #include "net_tcp.h"
+#include "net_lock.h"
+
+/* Public entry points are wrapped at the end of the file: each takes net_lock() (net_lock.h). */
+static bool net_http_get_locked(const char *url, uint8_t *buf, uint32_t cap, net_http_result_t *r);
 
 #define HTTP_TIMEOUT_MS 5000
 #define HTTP_DNS_MS     3000
@@ -209,7 +213,7 @@ static bool decode_chunked(uint8_t *body, uint32_t avail, uint32_t *out_len, net
     return true;
 }
 
-bool net_http_get(const char *url, uint8_t *buf, uint32_t cap, net_http_result_t *r) {
+static bool net_http_get_locked(const char *url, uint8_t *buf, uint32_t cap, net_http_result_t *r) {
     r->status = 0;
     r->location[0] = '\0';
     r->content_type[0] = '\0';
@@ -324,4 +328,13 @@ bool net_http_get(const char *url, uint8_t *buf, uint32_t cap, net_http_result_t
     r->body = body;
     r->body_len = body_len;
     return true;
+}
+
+/* ---- Public entry points: each takes the network lock around its _locked body ---- */
+
+bool net_http_get(const char *url, uint8_t *buf, uint32_t cap, net_http_result_t *r) {
+    net_lock();
+    bool net_result_ = net_http_get_locked(url, buf, cap, r);
+    net_unlock();
+    return net_result_;
 }

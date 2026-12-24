@@ -14,6 +14,10 @@
 #include "net.h"
 #include "net_udp.h"
 #include "time.h"
+#include "net_lock.h"
+
+/* Public entry points are wrapped at the end of the file: each takes net_lock() (net_lock.h). */
+static int net_dns_resolve_locked(const char *name, uint8_t out[4], uint32_t timeout_ms);
 
 #define DNS_PORT         53
 #define DNS_CLIENT_PORT  40053     /* our source port while a query is outstanding */
@@ -106,7 +110,7 @@ static int parse_answer(const uint8_t *msg, uint16_t len, uint8_t out[4]) {
 
 int net_dns_last_rcode(void) { return g_last_rcode; }
 
-int net_dns_resolve(const char *name, uint8_t out[4], uint32_t timeout_ms) {
+static int net_dns_resolve_locked(const char *name, uint8_t out[4], uint32_t timeout_ms) {
     static uint8_t query[DNS_MAX_MSG];
     static uint8_t reply[DNS_MAX_MSG];
     if (!net_ready()) return NET_DNS_NOANSWER;
@@ -156,4 +160,13 @@ done:
         klog_note(KLOG_INPUT, "[net] DNS: no answer for a query\n");
     }
     return result;
+}
+
+/* ---- Public entry points: each takes the network lock around its _locked body ---- */
+
+int net_dns_resolve(const char *name, uint8_t out[4], uint32_t timeout_ms) {
+    net_lock();
+    int net_result_ = net_dns_resolve_locked(name, out, timeout_ms);
+    net_unlock();
+    return net_result_;
 }

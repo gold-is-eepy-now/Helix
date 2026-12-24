@@ -65,6 +65,7 @@ uint32_t thread_count(void);
 uint32_t thread_pool_count(void);
 uint64_t thread_stacks_freed(void);
 uintptr_t thread_stack_highwater(void);
+uintptr_t thread_stack_base(const thread_t *t);   /* lowest mapped address; the page below is a guard */
 
 /* One opaque pointer per thread. A ring-3 process thread keeps its process here. */
 void *thread_user_data(const thread_t *thread);

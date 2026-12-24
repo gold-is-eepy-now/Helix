@@ -199,11 +199,16 @@ static void stack_free_frames(uintptr_t base, uint32_t bytes) {
     }
 }
 
-/* Map a fresh stack at the bump pointer. Returns its base, or 0 (everything undone). */
+/* Map a fresh stack at the bump pointer, with one unmapped guard page below it. Stacks used to be
+ * packed back to back, so a thread that overflowed its stack wrote silently into the top of the
+ * stack below (the previous thread's). Now the first page of each reservation is never mapped:
+ * an overflow faults at once (a double fault, handled on its own stack: idt.c, gdt.c). The
+ * virtual range is never reused, so the guard stays a hole. Returns the base of the mapped
+ * stack (the guard is base - PAGE_SIZE), or 0 (everything undone). */
 static uintptr_t stack_alloc(uint32_t bytes) {
     unsigned long f = irqlock_save();
-    uintptr_t vaddr = g_bump_vaddr;
-    g_bump_vaddr += bytes;
+    uintptr_t vaddr = g_bump_vaddr + PAGE_SIZE;   /* skip the guard */
+    g_bump_vaddr += PAGE_SIZE + bytes;
     irqlock_restore(f);
     for (uintptr_t a = vaddr; a < vaddr + bytes; a += PAGE_SIZE) {
         uint64_t frame = pmm_alloc_frame();
@@ -321,6 +326,7 @@ void thread_reap(void) {
 
 uint32_t thread_pool_count(void) { return g_pool_count; }
 uint64_t thread_stacks_freed(void) { return g_stacks_freed; }
+uintptr_t thread_stack_base(const thread_t *t) { return t != NULL ? t->stack_base : 0; }
 uintptr_t thread_stack_highwater(void) { return g_bump_vaddr; }
 
 uint32_t thread_count(void) {

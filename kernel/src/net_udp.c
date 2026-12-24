@@ -11,6 +11,14 @@
 #include "net.h"
 #include "net_ip.h"
 #include "time.h"
+#include "net_lock.h"
+
+/* Public entry points are wrapped at the end of the file: each takes net_lock() (net_lock.h). */
+static int net_udp_bind_locked(uint16_t port);
+static void net_udp_close_locked(int slot);
+static bool net_udp_send_from_locked(const uint8_t src[4], const uint8_t dst[4], uint16_t dst_port, uint16_t src_port, const uint8_t *data, uint16_t len);
+static bool net_udp_send_locked(const uint8_t dst[4], uint16_t dst_port, uint16_t src_port, const uint8_t *data, uint16_t len);
+static int net_udp_recv_locked(int slot, uint8_t src_ip[4], uint16_t *src_port, uint8_t *buf, uint16_t cap, uint32_t timeout_ms);
 
 #define UDP_HLEN         8
 #define UDP_QUEUE        4        /* datagrams held per port before new ones are dropped */
@@ -33,7 +41,7 @@ typedef struct {
 
 static udp_slot_t g_slots[NET_UDP_SLOTS];
 
-int net_udp_bind(uint16_t port) {
+static int net_udp_bind_locked(uint16_t port) {
     int free_slot = -1;
     for (int i = 0; i < NET_UDP_SLOTS; i++) {
         if (g_slots[i].bound) {
@@ -50,13 +58,13 @@ int net_udp_bind(uint16_t port) {
     return free_slot;
 }
 
-void net_udp_close(int slot) {
+static void net_udp_close_locked(int slot) {
     if (slot < 0 || slot >= NET_UDP_SLOTS) return;
     g_slots[slot].bound = false;
     g_slots[slot].count = 0;
 }
 
-bool net_udp_send_from(const uint8_t src[4], const uint8_t dst[4], uint16_t dst_port,
+static bool net_udp_send_from_locked(const uint8_t src[4], const uint8_t dst[4], uint16_t dst_port,
                        uint16_t src_port, const uint8_t *data, uint16_t len) {
     /* Static: the segment is too big for the kernel stack. Only this function fills it. */
     static uint8_t seg[UDP_HLEN + UDP_MAX_PAYLOAD];
@@ -69,7 +77,7 @@ bool net_udp_send_from(const uint8_t src[4], const uint8_t dst[4], uint16_t dst_
     return net_ip_send_from(src, dst, NET_IP_PROTO_UDP, seg, (uint16_t)(UDP_HLEN + len));
 }
 
-bool net_udp_send(const uint8_t dst[4], uint16_t dst_port, uint16_t src_port,
+static bool net_udp_send_locked(const uint8_t dst[4], uint16_t dst_port, uint16_t src_port,
                   const uint8_t *data, uint16_t len) {
     return net_udp_send_from(net_ip_addr(), dst, dst_port, src_port, data, len);
 }
@@ -100,7 +108,7 @@ void net_udp_input(const uint8_t src[4], const uint8_t *seg, uint16_t len) {
     /* No socket on that port: a real stack would send ICMP port unreachable. Not yet. */
 }
 
-int net_udp_recv(int slot, uint8_t src_ip[4], uint16_t *src_port, uint8_t *buf,
+static int net_udp_recv_locked(int slot, uint8_t src_ip[4], uint16_t *src_port, uint8_t *buf,
                  uint16_t cap, uint32_t timeout_ms) {
     if (slot < 0 || slot >= NET_UDP_SLOTS || !g_slots[slot].bound) return -1;
     udp_slot_t *s = &g_slots[slot];
@@ -121,4 +129,40 @@ int net_udp_recv(int slot, uint8_t src_ip[4], uint16_t *src_port, uint8_t *buf,
         if (s->count > 0) continue;
         if (time_uptime_ms() - start >= timeout_ms) return -1;
     }
+}
+
+/* ---- Public entry points: each takes the network lock around its _locked body ---- */
+
+int net_udp_bind(uint16_t port) {
+    net_lock();
+    int net_result_ = net_udp_bind_locked(port);
+    net_unlock();
+    return net_result_;
+}
+
+void net_udp_close(int slot) {
+    net_lock();
+    net_udp_close_locked(slot);
+    net_unlock();
+}
+
+bool net_udp_send_from(const uint8_t src[4], const uint8_t dst[4], uint16_t dst_port, uint16_t src_port, const uint8_t *data, uint16_t len) {
+    net_lock();
+    bool net_result_ = net_udp_send_from_locked(src, dst, dst_port, src_port, data, len);
+    net_unlock();
+    return net_result_;
+}
+
+bool net_udp_send(const uint8_t dst[4], uint16_t dst_port, uint16_t src_port, const uint8_t *data, uint16_t len) {
+    net_lock();
+    bool net_result_ = net_udp_send_locked(dst, dst_port, src_port, data, len);
+    net_unlock();
+    return net_result_;
+}
+
+int net_udp_recv(int slot, uint8_t src_ip[4], uint16_t *src_port, uint8_t *buf, uint16_t cap, uint32_t timeout_ms) {
+    net_lock();
+    int net_result_ = net_udp_recv_locked(slot, src_ip, src_port, buf, cap, timeout_ms);
+    net_unlock();
+    return net_result_;
 }

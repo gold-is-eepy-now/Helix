@@ -59,6 +59,12 @@ typedef struct {
 } __attribute__((packed)) tss_t;
 
 static tss_t g_tss;
+
+/* Stack for the double-fault handler (IST1). A thread that overflows its stack hits the guard page;
+ * the CPU then cannot push the page-fault frame onto that stack and raises a double fault, which on
+ * the same stack would triple-fault and reset the machine silently. IST1 gives the #DF handler a
+ * stack of its own so the crash is reported. 16 KiB: the handler prints and dumps the event log. */
+static uint8_t g_df_stack[16384] __attribute__((aligned(16)));
 static uint16_t g_tss_selector;
 static uint16_t g_user_cs;
 static uint16_t g_user_ss;
@@ -130,6 +136,7 @@ void gdt_init(void) {
     tss_lo->base_high = (uint8_t)((tss_base >> 24) & 0xFF);
     *(uint64_t *)&g_gdt[num_entries + 3] = tss_base >> 32;
     g_tss.iomap_base = (uint16_t)sizeof(tss_t);
+    g_tss.ist[0] = (uint64_t)(uintptr_t)(g_df_stack + sizeof(g_df_stack));
     g_tss_selector = (uint16_t)((num_entries + 2) * 8);
 
     /* Load the modified GDT, then the task register. */

@@ -18,6 +18,16 @@
 #include "net.h"
 #include "net_ip.h"
 #include "time.h"
+#include "net_lock.h"
+
+/* Public entry points are wrapped at the end of the file: each takes net_lock() (net_lock.h). */
+static int net_tcp_connect_locked(const uint8_t ip[4], uint16_t port, uint32_t timeout_ms);
+static int net_tcp_listen_locked(uint16_t port);
+static void net_tcp_unlisten_locked(int listener);
+static int net_tcp_accept_locked(int listener, uint32_t timeout_ms);
+static int net_tcp_send_locked(int id, const uint8_t *data, uint32_t len, uint32_t timeout_ms);
+static int net_tcp_recv_locked(int id, uint8_t *buf, uint32_t cap, uint32_t timeout_ms);
+static void net_tcp_close_locked(int id);
 
 #define TCP_HLEN       20
 #define TCP_MSS        1400         /* payload per segment: fits one frame with headers */
@@ -191,7 +201,7 @@ static uint32_t next_iss(void) {
     return g_iss_seed;
 }
 
-int net_tcp_connect(const uint8_t ip[4], uint16_t port, uint32_t timeout_ms) {
+static int net_tcp_connect_locked(const uint8_t ip[4], uint16_t port, uint32_t timeout_ms) {
     if (!net_ready()) return -1;
     int id = -1;
     for (int i = 0; i < NET_TCP_CONNS; i++) {
@@ -233,7 +243,7 @@ int net_tcp_connect(const uint8_t ip[4], uint16_t port, uint32_t timeout_ms) {
     return -1;
 }
 
-int net_tcp_listen(uint16_t port) {
+static int net_tcp_listen_locked(uint16_t port) {
     if (!net_ready() || port == 0) return -1;
     int free_slot = -1;
     for (int i = 0; i < NET_TCP_LISTENERS; i++) {
@@ -249,7 +259,7 @@ int net_tcp_listen(uint16_t port) {
     return free_slot;
 }
 
-void net_tcp_unlisten(int listener) {
+static void net_tcp_unlisten_locked(int listener) {
     if (listener < 0 || listener >= NET_TCP_LISTENERS) return;
     g_listeners[listener].used = false;
 }
@@ -277,7 +287,7 @@ static void expire_half_open(uint16_t port) {
     }
 }
 
-int net_tcp_accept(int listener, uint32_t timeout_ms) {
+static int net_tcp_accept_locked(int listener, uint32_t timeout_ms) {
     if (listener < 0 || listener >= NET_TCP_LISTENERS || !g_listeners[listener].used) return -1;
     uint16_t port = g_listeners[listener].port;
     uint64_t start = time_uptime_ms();
@@ -297,7 +307,7 @@ int net_tcp_accept(int listener, uint32_t timeout_ms) {
     }
 }
 
-int net_tcp_send(int id, const uint8_t *data, uint32_t len, uint32_t timeout_ms) {
+static int net_tcp_send_locked(int id, const uint8_t *data, uint32_t len, uint32_t timeout_ms) {
     tcp_conn_t *c = conn_at(id);
     if (!c || (c->state != TC_ESTABLISHED && c->state != TC_CLOSE_WAIT)) return -1;
     uint32_t base = c->snd_nxt;          /* sequence number of data[0] */
@@ -347,7 +357,7 @@ int net_tcp_send(int id, const uint8_t *data, uint32_t len, uint32_t timeout_ms)
     return (int)len;
 }
 
-int net_tcp_recv(int id, uint8_t *buf, uint32_t cap, uint32_t timeout_ms) {
+static int net_tcp_recv_locked(int id, uint8_t *buf, uint32_t cap, uint32_t timeout_ms) {
     tcp_conn_t *c = conn_at(id);
     if (!c) return -1;
     uint64_t start = time_uptime_ms();
@@ -371,7 +381,7 @@ int net_tcp_recv(int id, uint8_t *buf, uint32_t cap, uint32_t timeout_ms) {
     }
 }
 
-void net_tcp_close(int id) {
+static void net_tcp_close_locked(int id) {
     tcp_conn_t *c = conn_at(id);
     if (!c) return;
     if (c->state == TC_ESTABLISHED || c->state == TC_CLOSE_WAIT) {
@@ -552,4 +562,53 @@ void net_tcp_input(const uint8_t src[4], const uint8_t dst[4], const uint8_t *se
         else if (c->state == TC_FIN_WAIT) c->state = TC_CLOSE_WAIT;   /* our close() frees it */
     }
     if (wants_ack) send_segment(c, F_ACK, c->snd_nxt, NULL, 0);
+}
+
+/* ---- Public entry points: each takes the network lock around its _locked body ---- */
+
+int net_tcp_connect(const uint8_t ip[4], uint16_t port, uint32_t timeout_ms) {
+    net_lock();
+    int net_result_ = net_tcp_connect_locked(ip, port, timeout_ms);
+    net_unlock();
+    return net_result_;
+}
+
+int net_tcp_listen(uint16_t port) {
+    net_lock();
+    int net_result_ = net_tcp_listen_locked(port);
+    net_unlock();
+    return net_result_;
+}
+
+void net_tcp_unlisten(int listener) {
+    net_lock();
+    net_tcp_unlisten_locked(listener);
+    net_unlock();
+}
+
+int net_tcp_accept(int listener, uint32_t timeout_ms) {
+    net_lock();
+    int net_result_ = net_tcp_accept_locked(listener, timeout_ms);
+    net_unlock();
+    return net_result_;
+}
+
+int net_tcp_send(int id, const uint8_t *data, uint32_t len, uint32_t timeout_ms) {
+    net_lock();
+    int net_result_ = net_tcp_send_locked(id, data, len, timeout_ms);
+    net_unlock();
+    return net_result_;
+}
+
+int net_tcp_recv(int id, uint8_t *buf, uint32_t cap, uint32_t timeout_ms) {
+    net_lock();
+    int net_result_ = net_tcp_recv_locked(id, buf, cap, timeout_ms);
+    net_unlock();
+    return net_result_;
+}
+
+void net_tcp_close(int id) {
+    net_lock();
+    net_tcp_close_locked(id);
+    net_unlock();
 }

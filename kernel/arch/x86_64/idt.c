@@ -110,6 +110,7 @@ void idt_init(void) {
      * (user stack if in ring 3). The kernel handler must read the frame
      * from the stack and process the syscall.
      */
+    g_idt[8].ist = 1;   /* double fault runs on IST1 (gdt.c): the faulting stack may be unusable */
     set_gate(0x80, syscall_interrupt_handler);
     g_idt[0x80].type_attr = 0xEFu;  /* present, DPL 3, 64-bit interrupt gate */
     g_idt_ptr.limit = (uint16_t)(sizeof(g_idt) - 1);

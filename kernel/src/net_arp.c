@@ -12,6 +12,12 @@
 #include "net.h"
 #include "net_ethernet.h"
 #include "time.h"
+#include "net_lock.h"
+
+/* Public entry points are wrapped at the end of the file: each takes net_lock() (net_lock.h). */
+static bool net_arp_lookup_locked(const uint8_t ip[4], uint8_t mac[6]);
+static void net_arp_request_locked(const uint8_t ip[4]);
+static bool net_arp_resolve_locked(const uint8_t ip[4], uint8_t mac[6], uint32_t timeout_ms);
 
 #define ARP_LEN       28
 #define ARP_CACHE     16
@@ -53,7 +59,7 @@ static void learn(const uint8_t ip[4], const uint8_t mac[6]) {
     slot->valid = true;
 }
 
-bool net_arp_lookup(const uint8_t ip[4], uint8_t mac[6]) {
+static bool net_arp_lookup_locked(const uint8_t ip[4], uint8_t mac[6]) {
     for (int i = 0; i < ARP_CACHE; i++) {
         if (g_cache[i].valid && same4(g_cache[i].ip, ip)) {
             for (int k = 0; k < 6; k++) mac[k] = g_cache[i].mac[k];
@@ -76,7 +82,7 @@ static void fill(uint8_t *p, uint16_t op, const uint8_t *smac, const uint8_t *si
     for (int i = 0; i < 4; i++) p[24 + i] = tip[i];
 }
 
-void net_arp_request(const uint8_t ip[4]) {
+static void net_arp_request_locked(const uint8_t ip[4]) {
     uint8_t p[ARP_LEN];
     fill(p, 1, net_mac(), net_ip_addr(), k_zero_mac, ip);
     net_eth_send(k_broadcast, NET_ETHERTYPE_ARP, p, ARP_LEN);
@@ -104,7 +110,7 @@ void net_arp_input(const uint8_t *frame, uint16_t n) {
     }
 }
 
-bool net_arp_resolve(const uint8_t ip[4], uint8_t mac[6], uint32_t timeout_ms) {
+static bool net_arp_resolve_locked(const uint8_t ip[4], uint8_t mac[6], uint32_t timeout_ms) {
     if (net_arp_lookup(ip, mac)) return true;
     /* The timeout is measured on the clock; without it we would wait forever. */
     if (!time_available()) return false;
@@ -121,4 +127,26 @@ bool net_arp_resolve(const uint8_t ip[4], uint8_t mac[6], uint32_t timeout_ms) {
         if (net_arp_lookup(ip, mac)) return true;
         if (now - start >= timeout_ms) return false;
     }
+}
+
+/* ---- Public entry points: each takes the network lock around its _locked body ---- */
+
+bool net_arp_lookup(const uint8_t ip[4], uint8_t mac[6]) {
+    net_lock();
+    bool net_result_ = net_arp_lookup_locked(ip, mac);
+    net_unlock();
+    return net_result_;
+}
+
+void net_arp_request(const uint8_t ip[4]) {
+    net_lock();
+    net_arp_request_locked(ip);
+    net_unlock();
+}
+
+bool net_arp_resolve(const uint8_t ip[4], uint8_t mac[6], uint32_t timeout_ms) {
+    net_lock();
+    bool net_result_ = net_arp_resolve_locked(ip, mac, timeout_ms);
+    net_unlock();
+    return net_result_;
 }

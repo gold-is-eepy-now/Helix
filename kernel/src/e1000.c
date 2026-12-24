@@ -278,6 +278,11 @@ bool e1000_send(const uint8_t *frame, uint16_t length) {
     }
     uint8_t *buf = g_tx_buf[g_tx_tail];
     for (uint16_t i = 0; i < length; i++) buf[i] = frame[i];
+#ifdef NET_RACE_PROBE
+    /* Test-only (like HEAP_RACE_PROBE): hold the half-built descriptor open for a few ticks so a
+     * missing network lock fails every run instead of one run in many. */
+    for (volatile uint32_t spin = 0; spin < 8000000u; spin++) { }
+#endif
     d->length = length;
     d->cso = 0;
     d->cmd = TXD_CMD_EOP | TXD_CMD_IFCS | TXD_CMD_RS;

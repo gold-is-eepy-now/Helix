@@ -1110,6 +1110,33 @@ def main():
             check("preempttest: " + label, label + ": ok", 90)
         check("preempttest: PASS", "preempttest: PASS", 90)
 
+        # --- ext4 under concurrency: preempting threads create/write/read/unlink files at once ---
+        ser.send("ext4stress\n")
+        for label in ["the workers were really preempted (at least 5 switches)",
+                      "all workers finish",
+                      "every create, write, read-back and unlink succeeded intact",
+                      "free blocks and free inodes are back to where they started",
+                      "no test file is left behind"]:
+            check("ext4stress: " + label, label + ": ok", 120)
+        check("ext4stress: PASS", "ext4stress: PASS", 120)
+
+        # --- the network stack under concurrency: pingers, a poller and a lock holder at once ---
+        ser.send("netstress\n")
+        for label in ["all four threads finish",
+                      "every ping got its reply",
+                      "the pingers had to wait for the lock holder (the lock was contended)"]:
+            check("netstress: " + label, label + ": ok", 120)
+        check("netstress: PASS", "netstress: PASS", 120)
+
+        # --- thread stack guard pages ---
+        ser.send("guardtest\n")
+        for label in ["the stack's first page is mapped",
+                      "the page below the stack is not mapped (the guard)",
+                      "two stacks are at least a stack plus a guard page apart",
+                      "reading just below the stack raises a page fault"]:
+            check("guardtest: " + label, label + ": ok", 60)
+        check("guardtest: PASS", "guardtest: PASS", 60)
+
         # --- the per-process authority mask: calls refused after pledge, no widening, inheritance ---
         ser.send("authtest\n")
         for label in ["the program's own checks pass (narrowing, no widening, inheritance)",
@@ -1134,7 +1161,7 @@ def main():
         ser.send("threadtest\n")
         for label in ["60 threads run to completion (finish and exit paths)",
                       "finished threads leave the run queue",
-                      "stacks are reused (region grew by at most two stacks)",
+                      "stacks are reused (region grew by at most two stacks, guard pages included)",
                       "60 threads cost at most a few frames, not 120",
                       "28 simultaneous threads all run",
                       "surplus stacks are freed to the frame allocator",

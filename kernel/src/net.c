@@ -12,6 +12,11 @@
 #include "net_ethernet.h"
 #include "net_ip.h"
 #include "net_udp.h"
+#include "net_lock.h"
+
+/* Public entry points are wrapped at the end of the file: each takes net_lock() (net_lock.h). */
+static void net_poll_locked(void);
+static void net_set_config_locked(const uint8_t ip[4], const uint8_t mask[4], const uint8_t gw[4], const uint8_t dns[4]);
 
 static uint8_t g_mac[6];
 static uint8_t g_ip[4]      = {10, 0, 2, 15};
@@ -36,7 +41,7 @@ const uint8_t *net_gateway(void) { return g_gateway; }
 const uint8_t *net_netmask(void) { return g_netmask; }
 const uint8_t *net_dns_server(void) { return g_dns; }
 
-void net_set_config(const uint8_t ip[4], const uint8_t mask[4], const uint8_t gw[4], const uint8_t dns[4]) {
+static void net_set_config_locked(const uint8_t ip[4], const uint8_t mask[4], const uint8_t gw[4], const uint8_t dns[4]) {
     for (int i = 0; i < 4; i++) {
         g_ip[i] = ip[i];
         g_netmask[i] = mask[i];
@@ -45,7 +50,7 @@ void net_set_config(const uint8_t ip[4], const uint8_t mask[4], const uint8_t gw
     }
 }
 
-void net_poll(void) {
+static void net_poll_locked(void) {
     /* On the stack, not static: an echo reply can send, which polls again and
      * would overwrite a shared buffer while this frame is still being read. */
     uint8_t frame[NET_MAX_FRAME];
@@ -83,4 +88,18 @@ bool net_parse_ip(const char *text, uint8_t out[4]) {
         }
     }
     return part == 4;
+}
+
+/* ---- Public entry points: each takes the network lock around its _locked body ---- */
+
+void net_poll(void) {
+    net_lock();
+    net_poll_locked();
+    net_unlock();
+}
+
+void net_set_config(const uint8_t ip[4], const uint8_t mask[4], const uint8_t gw[4], const uint8_t dns[4]) {
+    net_lock();
+    net_set_config_locked(ip, mask, gw, dns);
+    net_unlock();
 }

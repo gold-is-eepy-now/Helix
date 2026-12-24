@@ -10,6 +10,10 @@
 #include "net.h"
 #include "net_ip.h"
 #include "time.h"
+#include "net_lock.h"
+
+/* Public entry points are wrapped at the end of the file: each takes net_lock() (net_lock.h). */
+static bool net_ping_locked(const uint8_t dst[4], uint16_t seq, uint32_t timeout_ms, uint32_t *rtt_us);
 
 #define ICMP_HLEN        8
 #define ICMP_ECHO_REPLY  0
@@ -56,7 +60,7 @@ void net_icmp_input(const uint8_t src[4], const uint8_t *msg, uint16_t len) {
     }
 }
 
-bool net_ping(const uint8_t dst[4], uint16_t seq, uint32_t timeout_ms, uint32_t *rtt_us) {
+static bool net_ping_locked(const uint8_t dst[4], uint16_t seq, uint32_t timeout_ms, uint32_t *rtt_us) {
     static uint8_t msg[ICMP_HLEN + PING_PAYLOAD];
     if (!net_ready() || !time_available()) return false;
 
@@ -96,4 +100,13 @@ bool net_ping(const uint8_t dst[4], uint16_t seq, uint32_t timeout_ms, uint32_t 
     g_ping.waiting = false;
     *rtt_us = (uint32_t)(ticks * 1000u / tsc_per_ms);
     return true;
+}
+
+/* ---- Public entry points: each takes the network lock around its _locked body ---- */
+
+bool net_ping(const uint8_t dst[4], uint16_t seq, uint32_t timeout_ms, uint32_t *rtt_us) {
+    net_lock();
+    bool net_result_ = net_ping_locked(dst, seq, timeout_ms, rtt_us);
+    net_unlock();
+    return net_result_;
 }

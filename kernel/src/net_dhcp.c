@@ -14,6 +14,10 @@
 #include "net.h"
 #include "net_udp.h"
 #include "time.h"
+#include "net_lock.h"
+
+/* Public entry points are wrapped at the end of the file: each takes net_lock() (net_lock.h). */
+static bool net_dhcp_configure_locked(uint32_t timeout_ms, dhcp_lease_t *out);
 
 #define DHCP_SERVER_PORT   67
 #define DHCP_CLIENT_PORT   68
@@ -168,7 +172,7 @@ static bool wait_reply(int slot, uint32_t xid, uint8_t want, uint32_t timeout_ms
     }
 }
 
-bool net_dhcp_configure(uint32_t timeout_ms, dhcp_lease_t *out) {
+static bool net_dhcp_configure_locked(uint32_t timeout_ms, dhcp_lease_t *out) {
     static uint8_t msg[DHCP_MSG_MAX];
     if (!net_ready()) return false;
     int slot = net_udp_bind(DHCP_CLIENT_PORT);
@@ -231,4 +235,13 @@ bool net_dhcp_configure(uint32_t timeout_ms, dhcp_lease_t *out) {
     out->lease_seconds = ack.lease_seconds;
     klog_note(KLOG_INPUT, "[net] DHCP lease %u.%u.%u.%u\n", acked[0], acked[1], acked[2], acked[3]);
     return true;
+}
+
+/* ---- Public entry points: each takes the network lock around its _locked body ---- */
+
+bool net_dhcp_configure(uint32_t timeout_ms, dhcp_lease_t *out) {
+    net_lock();
+    bool net_result_ = net_dhcp_configure_locked(timeout_ms, out);
+    net_unlock();
+    return net_result_;
 }

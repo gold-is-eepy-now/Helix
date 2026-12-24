@@ -24,6 +24,7 @@
 #include "cpu.h"
 #include "heap.h"
 #include "io.h"
+#include "idt.h"
 #include "kernel_stack.h"
 #include "kstring.h"
 #include "memory.h"
@@ -40,6 +41,7 @@
 #include "input.h"
 #include "input_device.h"
 #include "net.h"
+#include "net_lock.h"
 #include "net_dhcp.h"
 #include "net_dns.h"
 #include "net_http.h"
@@ -667,6 +669,205 @@ static void cmd_heaptest(int argc, char **argv) {
     console_write(ok ? "heaptest: PASS\n" : "heaptest: FAIL\n");
 }
 
+/* ext4stress: several kernel threads create, write, read back and delete their own files on the
+ * root filesystem while the 100 Hz timer preempts them. ext4 keeps shared state (a static sector
+ * buffer, cached superblock/group/inode structures, bitmaps), so an operation interrupted in the
+ * middle and followed by another thread's would corrupt data or the free counts. Each worker writes
+ * at an odd offset with its own pattern, so partial-sector read-modify-write is exercised, and
+ * checks every byte it reads back. See kernel/src/ext4.c, "Locking". With -DEXT4_RACE_PROBE
+ * the window is widened so a missing lock fails every run. */
+#define E4S_THREADS 3
+#ifdef EXT4_RACE_PROBE
+#define E4S_ROUNDS 12
+#else
+#define E4S_ROUNDS 1500
+#endif
+#define E4S_LEN 1500u
+static volatile uint32_t g_e4s_done, g_e4s_bad, g_e4s_next_id;
+static volatile bool g_e4s_go;
+
+static void e4s_worker(void) {
+    uint32_t id = ++g_e4s_next_id;
+    while (!g_e4s_go) thread_yield();
+    ext4_fs_t *fs = ext4_get_current();
+    uint8_t pat = (uint8_t)(0x30u + id * 0x11u);
+    static const char *const names[] = { "e4s_a", "e4s_b", "e4s_c", "e4s_d" };
+    const char *name = names[(id - 1u) % 4u];
+    uint8_t wbuf[E4S_LEN], rbuf[E4S_LEN];
+    for (uint32_t round = 0; round < E4S_ROUNDS && fs != NULL; round++) {
+        uint64_t ino = 0;
+        if (!ext4_create(fs, ext4_root(fs), name, 0100644, &ino)) { g_e4s_bad++; continue; }
+        for (uint32_t i = 0; i < E4S_LEN; i++) wbuf[i] = (uint8_t)(pat + i + round);
+        uint64_t off = 37u + (round % 5u) * 211u;      /* never sector aligned */
+        if (ext4_write(fs, ino, off, wbuf, E4S_LEN) != E4S_LEN) g_e4s_bad++;
+        for (volatile uint32_t spin = 0; spin < 400000u; spin++) { }   /* room for a tick between calls */
+        for (uint32_t i = 0; i < E4S_LEN; i++) rbuf[i] = 0;
+        if (ext4_read(fs, ino, off, rbuf, E4S_LEN) != E4S_LEN) g_e4s_bad++;
+        for (uint32_t i = 0; i < E4S_LEN; i++) {
+            if (rbuf[i] != wbuf[i]) { g_e4s_bad++; break; }
+        }
+        if (!ext4_unlink(fs, ext4_root(fs), name, false)) g_e4s_bad++;
+    }
+    g_e4s_done++;
+    thread_finish_current();
+}
+
+static void cmd_ext4stress(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("ext4 concurrency self-test\n");
+    bool ok = true;
+    ext4_fs_t *fs = ext4_get_current();
+    if (fs == NULL) {
+        console_write("ext4stress: no ext4 root mounted\n");
+        return;
+    }
+    uint64_t tb, ti, fi_before, fb_before;
+    ext4_space(fs, &tb, &fb_before, &ti, &fi_before);
+    g_e4s_done = 0;
+    g_e4s_bad = 0;
+    g_e4s_next_id = 0;
+    g_e4s_go = false;
+    for (int t = 0; t < E4S_THREADS; t++) {
+        ok &= ipctest_check(thread_create(e4s_worker) != NULL, "worker thread is created");
+    }
+    uint64_t preempts_before = thread_preempt_count();
+    g_e4s_go = true;
+    uint64_t deadline = thread_deadline_after_ms(60000);
+    while (g_e4s_done < E4S_THREADS && thread_now() < deadline) thread_yield();
+    uint64_t preempts = thread_preempt_count() - preempts_before;
+    kprintf("  preemptions during the run: %llu\n", (unsigned long long)preempts);
+    uint64_t fb_after, fi_after;
+    ext4_space(fs, &tb, &fb_after, &ti, &fi_after);
+    kprintf("  free blocks %llu -> %llu, free inodes %llu -> %llu\n",
+            (unsigned long long)fb_before, (unsigned long long)fb_after,
+            (unsigned long long)fi_before, (unsigned long long)fi_after);
+    ok &= ipctest_check(preempts >= 5, "the workers were really preempted (at least 5 switches)");
+    ok &= ipctest_check(g_e4s_done == E4S_THREADS, "all workers finish");
+    ok &= ipctest_check(g_e4s_bad == 0, "every create, write, read-back and unlink succeeded intact");
+    ok &= ipctest_check(fb_after == fb_before && fi_after == fi_before,
+                        "free blocks and free inodes are back to where they started");
+    ext4_stat_t st;
+    ok &= ipctest_check(!ext4_lookup(fs, ext4_root(fs), "e4s_a", &st) &&
+                        !ext4_lookup(fs, ext4_root(fs), "e4s_b", &st) &&
+                        !ext4_lookup(fs, ext4_root(fs), "e4s_c", &st),
+                        "no test file is left behind");
+    console_write(ok ? "ext4stress: PASS\n" : "ext4stress: FAIL\n");
+}
+
+/* netstress: four threads use the network at the same time. Two send ICMP echoes to the gateway
+ * (each with its own sequence number), one polls the receive ring and one holds the lock for 60 ms
+ * so the others must queue behind it. Without net_lock() they
+ * share g_tx_tail and the transmit buffers, and g_rx_next, so frames are lost or sent twice and
+ * pings time out. Needs the QEMU user network (gateway 10.0.2.2) like `ping`. With
+ * -DNET_RACE_PROBE the transmit path is held open for a while so the race shows every run. */
+#ifdef NET_RACE_PROBE
+#define NS_ROUNDS 6
+#else
+#define NS_ROUNDS 60
+#endif
+static volatile uint32_t g_ns_done, g_ns_bad, g_ns_ok, g_ns_id;
+static volatile bool g_ns_go;
+
+static void ns_pinger(void) {
+    uint32_t id = ++g_ns_id;
+    while (!g_ns_go) thread_yield();
+    static const uint8_t gw[4] = { 10, 0, 2, 2 };
+    for (uint32_t i = 0; i < NS_ROUNDS; i++) {
+        uint32_t rtt = 0;
+        if (net_ping(gw, (uint16_t)(id * 1000u + i), 1500, &rtt)) g_ns_ok++;
+        else g_ns_bad++;
+    }
+    g_ns_done++;
+    thread_finish_current();
+}
+
+/* Takes the network lock and keeps it for 60 ms (six timer ticks, with the timer preempting this
+ * thread) so the pingers certainly arrive while it is held and have to wait for it. */
+static void ns_holder(void) {
+    while (!g_ns_go) thread_yield();
+    net_lock();
+    uint64_t until = thread_deadline_after_ms(60);
+    while (thread_now() < until) { }
+    net_unlock();
+    g_ns_done++;
+    thread_finish_current();
+}
+
+static void ns_poller(void) {
+    while (!g_ns_go) thread_yield();
+    while (g_ns_done < 3) {
+        net_poll();
+        thread_yield();
+    }
+    g_ns_done++;
+    thread_finish_current();
+}
+
+static void cmd_netstress(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("network concurrency self-test\n");
+    if (!net_ready()) {
+        console_write("netstress: no network interface\n");
+        return;
+    }
+    bool ok = true;
+    g_ns_done = g_ns_bad = g_ns_ok = g_ns_id = 0;
+    g_ns_go = false;
+    ok &= ipctest_check(thread_create(ns_holder) != NULL, "lock holder created");
+    ok &= ipctest_check(thread_create(ns_pinger) != NULL, "pinger 1 created");
+    ok &= ipctest_check(thread_create(ns_pinger) != NULL, "pinger 2 created");
+    ok &= ipctest_check(thread_create(ns_poller) != NULL, "poller created");
+    uint32_t contended_before = net_lock_contended();
+    g_ns_go = true;
+    uint64_t deadline = thread_deadline_after_ms(120000);
+    while (g_ns_done < 4 && thread_now() < deadline) thread_yield();
+    uint32_t contended = net_lock_contended() - contended_before;
+    kprintf("  pings ok %u, failed %u, lock waits %u\n", (unsigned)g_ns_ok, (unsigned)g_ns_bad,
+            (unsigned)contended);
+    ok &= ipctest_check(g_ns_done == 4, "all four threads finish");
+    ok &= ipctest_check(g_ns_ok == 2u * NS_ROUNDS && g_ns_bad == 0, "every ping got its reply");
+    ok &= ipctest_check(contended > 0, "the pingers had to wait for the lock holder (the lock was contended)");
+    console_write(ok ? "netstress: PASS\n" : "netstress: FAIL\n");
+}
+
+/* guardtest: every thread stack has an unmapped guard page below it. Checks that the page under a
+ * fresh stack is not mapped, that touching it faults (the recoverable probe the boot stack test
+ * uses), and that the mapped stack itself is. The overflow itself (a thread running off its stack
+ * into a double fault) is checked by hand, not here: it ends in a panic. */
+static void guardtest_entry(void) {
+    thread_finish_current();
+}
+
+static void cmd_guardtest(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("Thread stack guard self-test\n");
+    bool ok = true;
+    thread_t *a = thread_create(guardtest_entry);
+    thread_t *b = thread_create(guardtest_entry);
+    ok &= ipctest_check(a != NULL && b != NULL, "two threads are created");
+    if (a != NULL && b != NULL) {
+        uintptr_t base = thread_stack_base(a);
+        uint64_t phys = 0, flags = 0;
+        ok &= ipctest_check(vmm_get_mapping(base, &phys, &flags), "the stack's first page is mapped");
+        ok &= ipctest_check(!vmm_get_mapping(base - 4096u, &phys, &flags),
+                            "the page below the stack is not mapped (the guard)");
+        uintptr_t other = thread_stack_base(b);
+        uintptr_t lo = base < other ? base : other;
+        uintptr_t hi = base < other ? other : base;
+        ok &= ipctest_check(hi - lo >= 2u * 4096u + 4096u,
+                            "two stacks are at least a stack plus a guard page apart");
+        bool armed = idt_expect_page_fault(base - 8u, (uint64_t)(uintptr_t)kernel_stack_guard_recovery);
+        bool caught = armed && kernel_stack_guard_attempt(base - 8u) != 0 && idt_expected_page_fault_caught();
+        idt_clear_page_fault_expectation();
+        ok &= ipctest_check(caught, "reading just below the stack raises a page fault");
+    }
+    thread_reap();
+    console_write(ok ? "guardtest: PASS\n" : "guardtest: FAIL\n");
+}
+
 /* threadtest: finished threads are reaped, their stacks reused or freed, and both exit paths
  * (thread_finish_current and thread_exit_current) leave the rest of the system running. */
 static volatile uint32_t g_threadtest_ran;
@@ -710,8 +911,8 @@ static void cmd_threadtest(int argc, char **argv) {
     ok &= ipctest_check(created && ran, "60 threads run to completion (finish and exit paths)");
     thread_reap();
     ok &= ipctest_check(thread_count() <= threads0, "finished threads leave the run queue");
-    ok &= ipctest_check(thread_stack_highwater() - high0 <= 2u * 2u * 4096u,
-                        "stacks are reused (region grew by at most two stacks)");
+    ok &= ipctest_check(thread_stack_highwater() - high0 <= 2u * 3u * 4096u,
+                        "stacks are reused (region grew by at most two stacks, guard pages included)");
     ok &= ipctest_check(pmm_allocated_frames() - frames0 <= 4 && heap_used_bytes() - heap0 < 4096,
                         "60 threads cost at most a few frames, not 120");
 
@@ -3593,6 +3794,9 @@ const command_t helix_commands[] = {
     {"threadtest", "thread lifecycle: finished threads are reaped and their stacks recycled", cmd_threadtest},
     {"authtest", "per-process authority mask: calls refused after pledge, no widening, children inherit", cmd_authtest},
     {"preempttest", "ring-3 processes are preempted: a spinning process cannot starve a sleeper", cmd_preempttest},
+    {"guardtest", "thread stacks have an unmapped guard page below them", cmd_guardtest},
+    {"netstress", "network stress test: concurrent pings and polling from preempted threads", cmd_netstress},
+    {"ext4stress", "ext4 stress test: concurrent create/write/read/unlink with preempting threads", cmd_ext4stress},
     {"zombietest", "unwaited finished processes are reclaimed so spawn never sticks at the limit", cmd_zombietest},
     {"faulttest", "ring-3 processes that crash are contained (page fault, #UD, #GP, #DE, stack)", cmd_faulttest},
     {"objstress", "object/handle stress test with preempting threads", cmd_objstress},

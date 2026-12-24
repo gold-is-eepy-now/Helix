@@ -67,8 +67,9 @@ inside one.
 | Async process list (`usermode.c`) | spawn and wait mask interrupts around list edits | `/bin/conctest` (no dedicated race test) |
 | Run queue, channels, input queues | `thread_critical_enter/exit` (already) | `ipctest`, `input selftest` |
 
-Still-open concurrency audit items: ext4 and network buffers do not yet have a
-complete locking strategy. The process's address space and per-process tables
+ext4 has been serialised since 0.5.118 and the network stack since 0.5.119 (next two sections). Still-open
+concurrency audit items: the kernel-shell and desktop UI state, and anything else not listed in the table.
+Kernel thread stacks have guard pages since 0.5.120. The process's address space and per-process tables
 are switched by `proc_switch`; user code can be preempted while running, but
 syscall handling runs with interrupts masked, so the process-global syscall
 state is not switched halfway through a syscall. The scheduler is single-CPU.
@@ -77,6 +78,72 @@ table fills, spawn reclaims the oldest finished, unclaimed record. There is no
 parent tracking, and the reclaimed process's exit status is lost. `objstress` result with `-DOBJECT_RACE_PROBE` (reference-count update widened): without the
 masks it fails on handle slots, the reference count and destruction (515 preemptions); with them it
 passes (719 preemptions), all under QEMU/TCG.
+
+### ext4 locking (0.5.118)
+
+ext4 shares state no single call protects: the static sector buffer in `dev_io`, the cached
+superblock, group descriptors and inode in `ext4_fs_t`, and read-modify-write sequences on bitmaps.
+Every public `ext4_*` entry point now runs its `_locked` body with `thread_preempt_disable()` /
+`thread_preempt_enable()` around it (a nesting counter, so `ext4_readdir` callbacks that call back
+into ext4 are fine). Nothing in ext4 blocks, so one operation finishes before another thread's
+begins. Interrupts stay on; the cost is that other threads wait for a whole operation. It depends on
+the block device being polled: a device driver that parks the thread inside a read would break the
+assumption.
+
+`ext4stress` (kernel shell, in the suite) runs three threads that each create, write (at an odd
+offset), read back, check and unlink a file 1500 times while the timer preempts them, then checks the
+free block and inode counts. A build with `-DEXT4_RACE_PROBE` widens the window in `dev_io`: with the
+lock it passes (17 preemptions in the run measured), with `ext4_lock`/`ext4_unlock` made empty it
+fails (bad data and free counts that do not return). QEMU/TCG only.
+
+The stress test also found two older ext4 bugs, fixed in the same change, neither related to
+concurrency (one thread reproduces them): deleting the first entry of a directory block left an unused
+slot that `dir_walk` never offered to `dir_add_entry`, so each create after such a delete grew the
+directory by a block and the space was never returned (4 blocks lost per create/delete cycle); and
+an unused slot could keep the old name and length of the entry deleted there, so a later create
+of that name was refused as "already exists".
+
+### Thread stack guard pages (0.5.120)
+
+Kernel thread stacks (2 pages, from a bump pointer) used to be packed back to back, so a thread
+that overflowed its stack wrote silently into the top of the neighbouring stack. Each stack now has
+an unmapped guard page below it (`stack_alloc` in `thread.c`; the virtual range is never reused, so
+the hole stays). A thread that runs off its stack hits the guard, but the CPU then cannot push the
+page-fault frame either and raises a double fault; on the same stack that would triple-fault and
+reset QEMU with nothing printed. The double fault now runs on its own 16 KiB stack (IST1 in the TSS,
+`gdt.c`; vector 8's gate in `idt.c`) and goes through the normal exception report.
+
+`guardtest` (in the suite) checks that the page under a fresh stack is unmapped, that two stacks
+are a stack plus a guard apart, and that touching the guard faults. The overflow itself is checked by
+hand, not by the suite: a scratch build with a thread recursing until it fell off its stack ended in
+"exception 8" (double fault) with the event log dumped, rather than a silent reset. (That run showed
+the start of the report; I did not read the register dump to the end.) Not guarded: the boot stack
+already had its own guard (`stacktest`); the process kernel stacks of async processes are
+thread stacks and are covered; stack sizes are unchanged (8 KiB, so deep call chains are still
+unlikely to fit and there is still no overflow check beyond the guard).
+
+### Network locking (0.5.119)
+
+The network stack shares the e1000 transmit and receive rings (`g_tx_tail`, `g_rx_next`, the frame
+buffers), the ARP cache, the TCP connection and listener tables, the UDP slots and static segment
+buffers. Every public entry point (`net_tcp_*`, `net_udp_*`, `net_ping`, `net_dns_resolve`,
+`net_dhcp_configure`, `net_http_get`, `net_arp_*`, `net_poll`, `net_set_config`) takes one lock,
+`net_lock()` in `kernel/src/net_lock.c`, through a generated `_locked` wrapper (the same layout as
+ext4). Input handlers are only reached from `net_poll`, so they run under it.
+
+Unlike ext4 this is not a preempt-off section, because network calls wait for replies by polling for
+hundreds of milliseconds. The lock records its owner: the owner stays preemptible, the same thread
+can take the lock again (an echo reply is sent from inside `net_poll`), and any other thread that
+finds it taken calls `thread_yield()` until it is free. It must not be taken from an interrupt
+handler, and it assumes the owner keeps running; a thread that vanished while holding it would hang
+the network.
+
+`netstress` (in the suite, needs the QEMU user network): two threads ping the gateway 60 times each,
+one polls the receive ring, and one takes the lock for 60 ms so the others must queue. Build with
+`-DNET_RACE_PROBE` (via `KERNEL_EXTRA_CFLAGS`) and the e1000 transmit path holds a half-built
+descriptor open across a timer tick: with the lock all 12 pings in that run were answered, with the
+lock disabled 4 of 12 were lost. Default build: 120 of 120 answered. ICMP only; TCP and UDP paths take the
+same lock but have no concurrent test of their own. QEMU/TCG only.
 
 ### Ring-3 preemption (0.5.117)
 
