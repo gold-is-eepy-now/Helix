@@ -1,43 +1,39 @@
-# Optional Linux Kernel Drivers
+# Optional driver adapters
 
-This directory holds optional drivers pulled from the `third-party/linux`
-git submodule. They are never built by default — Helix ships without them.
-Build them explicitly with `make linux-drivers`.
+This directory contains **placeholder transport adapters**, not imported or
+working upstream Linux drivers. The files define small Helix-facing structures
+and stub operations for Ethernet, Wi-Fi, graphics and sound.
 
-The submodule is an *optional* dependency: if `third-party/linux` is empty
-(the default state — out of the box), the rest of the project builds cleanly.
-Cloning it requires a network access to the kernel source tree.
+Examples from the current source:
 
-## Why here
+- Ethernet allocation creates local structures, but registration is a no-op
+  and transmit does not send a packet.
+- Wi-Fi scan returns no real scan results; association updates local state
+  rather than configuring a radio.
+- Graphics creates a simulated context and its register/flush operations are
+  stubs.
+- Sound operations update placeholder state; WAV playback does not drive audio
+  hardware.
 
-Linux network/graphics/sound driver sources are heavy and x86-specific.
-The Helix kernel already has native networking, display and input object
-frameworks (M12). These options layer Linux driver functionality on top of
-that existing stack, assembled from upstream sources rather than written from
-scratch. Keeping them in this optional-drivers tree keeps them off the main
-kernel branch's contribution path and explicit-testable from the userspace.
+The adapters do not compile or execute upstream Linux driver sources. The
+`third-party/linux` submodule is an optional source dependency, but the
+presence of a submodule or a build target does not mean a Linux driver has been
+ported.
 
-## Driver categories
+The KVM helper under `kvm/` is a Linux-host wrapper around `/dev/kvm`, not a
+Helix kernel driver. The virtio target is explicitly a placeholder.
 
-| Category | Drivers | Source location (inside `third-party/linux`) |
-|----------|---------|----------------------------------------------|
-| Ethernet | RealTek (`r815x`, `r8120`) / Intel (`e1000`, `igb`) | `drivers/staging/media/ethernet/realtek/` / `drivers/net/` |
-| WiFi     | Intel (`iwlwifi`) / RealTek (`rtlwifi`) / FOSS Broadcom (`brcmfmac`, `ath11k`) | `drivers/net/wireless/intel/` / `rtlwifi/` / `iwlwifi/` / `brcmfmac/`, `ath11k/` |
-| Graphics | Mesa (`drm/mesa`) / NVIDIA Zink (`drivers/gpu/drm/zink/`) | `drivers/gpu/drm/mesa/` / `drivers/gpu/drm/zink/` |
-| Sound    | Intel HDA (`snd_hdac_intel`) / Realtek (`allegro`, `hdmi`) | `sound/core/hda/` / `sound/pci/hda/` |
+## Build status
 
-## Per-driver options
+The top-level Makefile exposes optional build targets, but these targets only
+build the adapter objects and libraries present in this directory. They do
+not produce usable hardware drivers. The KVM helper is skipped for Helix
+userspace; the virtio library is not implemented.
 
-Each optional driver lives under its own subdirectory and is built when you
-run the matching `make linux-drivers:<device>` target:
+## Future work
 
-```sh
-make linux-drivers:ethernet   # RealTek + Intel Ethernet
-make linux-drivers:wifi        # Intel + RealTek + FOSS Broadcom WiFi
-make linux-drivers:graphics    # Mesa + NVK/Zinc (NVIDIA)
-make linux-drivers:sound       # Intel HDA + Realtek Codec
-make linux-drivers             # all of the above at once
-```
-
-If `third-party/linux` is not initialized, these targets fail with a clear
-message and exit 1 rather than silently building nothing.
+A real driver port needs a defined Linux compatibility API, interrupt and
+timer services, PCI/BAR mapping, DMA APIs, firmware loading, device lifecycle
+and integration with Helix's native device model. See
+[../../docs/08-linux-compat.md](../../docs/08-linux-compat.md) for the
+compatibility prototype's actual status.
