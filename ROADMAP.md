@@ -318,55 +318,57 @@ Deferred on purpose, not done:
 ## M10 — Driver framework and isolated drivers 🚧
 
 - ✅ Native driver interface and driver registration (`driver_t`, `driver_register`).
-- ✅ Block-device objects, with the ramdisk as the only block driver.
-- ✅ Apple T2 security SoC: BCE mailbox driver (PCI 106b:1801), firmware
-  protocol handshake, a device object with a control capability, and the
-  `t2info` shell command. SEP key services are not implemented and no T2
-  hardware has been tested yet (see docs/09-apple-t2.md).
-- ✅ Concurrent ring-3 processes (prerequisite for driver services): `SYS_SPAWN` (42) starts a
-  process on its own kernel thread and `SYS_WAIT` (43) reaps it; a handle can be passed to the
-  child with a rights subset, and `handle_transfer` requires the DUPLICATE right.
-  `/bin/conctest` runs two children that exchange values with the parent over channels.
-  Cooperative when this landed; ring-3 preemption was added in 0.5.117 (docs/28-processes.md).
-  Baseline x87/SSE2 state is preserved
-  per kernel thread, AVX/XSAVE is not enabled, thread stacks and zombies are not reclaimed,
-  and at most 16 processes may be unwaited. QEMU/TCG only. See docs/28-processes.md and
-  docs/31-fpu-state.md.
-- 🚧 User-space driver services: the *service shape* exists and is tested, the hardware access
-  does not. `/bin/blksvc` runs in ring 3, owns a 16-sector disk in its own address space and
-  serves read/write over a channel (`/bin/blksvctest` is the client). The disk is plain memory,
-  not a device, and a sector moves as 64 one-word messages because ring 3 has no shared memory.
-  Separately, a real driver now runs in ring 3: `/bin/vblkdrv` drives the second virtio-blk
-  disk through two capabilities (registers and a DMA buffer): handshake, virtqueue, polled
-  reads and writes, verified from the host side too (docs/30-ring3-driver.md, kernel shell `rdrv`).
-  It is a one-shot test driver, not yet a service other processes can use, it is polled (no
-  interrupts for ring 3), and there is no IOMMU, so it is not isolated from the device's DMA.
-- ✅ A real device driver: virtio-blk (`kernel/src/virtio_blk.c`, `docs/23-virtio-blk.md`)
-  on the virtio 1.0 transport. It registers `vblk1` as a block device; the `fat` command
-  reads a FAT32 volume on it, and `vblk selftest` writes, reads back and restores sectors.
-  Polled, one device, kernel-resident (not isolated). Tested under QEMU/TCG only. The
-  `runtime/optional_drivers` adapters are still outlines, not working drivers.
-- ✅ Shared memory between processes: `SYS_SHM_CREATE` (docs/33-shared-memory.md). Passed to children at spawn;
-  freed when the last handle and every mapping are gone. QEMU/TCG only. Not yet used by `blksvc`, and handles
-  cannot yet be transferred over a channel at run time.
-- 🚧 Device capabilities: a *device region* object (`OBJECT_TYPE_DEVICE_REGION`, `kernel/src/device.c`)
-  names a range of physical memory; `SYS_DEVICE_MAP` (44) maps it into a ring-3 process if the
-  caller holds a handle with READ (and WRITE for a writable mapping). Only kernel code can create
-  a region or give a process its first handle (`usermode_spawn_async_from`); ring 3 has no way to
-  name a physical address. The kernel shell's `devtest` hands a process the virtio-blk register
-  page read-only (it reads the device status 0x0F), a RAM page read-write and a RAM page
-  read-only. The raw smoke-test syscalls (`SYS_ALLOC`/`FREE`/`MAP`/`UNMAP`/`THREAD_CREATE`/
-  `THREAD_EXIT`) used to be callable from ring 3 with ambient authority and are now refused.
-  `SYS_DEVICE_INFO` (45) reports a region's physical address to a holder of INSPECT, and `devtest`
-  runs it on a 4-page contiguous buffer. Still missing: a way for a process to *request* DMA memory
-  (today the kernel allocates it and grants it), an IOMMU (this QEMU setup has none, so a ring-3
-  driver that programs DMA could still point a device at any memory), interrupt delivery to a process,
-  port I/O, and a `Driver.Control`-style capability kind.
-  See docs/29-device-capabilities.md.
+- ✅ Block-device objects. The ramdisk and the kernel-resident virtio-blk
+  driver are registered through the in-kernel driver path.
+- ✅ Apple T2 BCE mailbox driver (PCI `106b:1801`), firmware protocol
+  handshake, device-object control capability and `t2info` command. SEP key
+  services and physical T2 validation remain outstanding
+  (see [docs/09-apple-t2.md](docs/09-apple-t2.md)).
+- ✅ Concurrent ring-3 processes: `SYS_SPAWN` (42), `SYS_WAIT` (43),
+  inherited handles with rights-subset and DUPLICATE checks, and
+  `/bin/conctest`. Ring-3 processes receive timer-driven preemption since
+  0.5.117. Baseline x87/SSE2 state is preserved per kernel thread; AVX/XSAVE
+  is not enabled. Thread stacks are reaped/recycled. The async-process table
+  is limited to 16 records; when full, spawn may reclaim the oldest finished,
+  unclaimed process record and lose its exit status. QEMU/TCG only. See
+  [docs/28-processes.md](docs/28-processes.md) and
+  [docs/31-fpu-state.md](docs/31-fpu-state.md).
+- 🚧 Ring-3 service and driver experiments:
+  - `/bin/blksvc` owns a 16-sector RAM disk in its own address space and
+    serves clients over a channel. It demonstrates the service shape, not
+    hardware access.
+  - `/bin/vblkdrv` is a one-shot ring-3 virtio-blk test driver. The kernel
+    grants register and DMA-region handles; the process negotiates the device,
+    submits polled I/O and exits after the test. The host-side disk check
+    verifies that the I/O crossed the guest boundary
+    ([docs/30-ring3-driver.md](docs/30-ring3-driver.md)).
+  - Neither is a persistent service that registers a device and serves other
+    clients. Ring-3 interrupt delivery is absent and there is no IOMMU, so
+    device DMA is not isolated from arbitrary physical memory.
+- ✅ Kernel-resident virtio-blk driver on the virtio 1.0 transport. It registers
+  `vblk1`; the `fat` command reads FAT32 from it and `vblk selftest`
+  writes, verifies and restores sectors. Polled, one device, QEMU/TCG-tested.
+- ✅ Shared memory: `SYS_SHM_CREATE` creates a device-region-backed region
+  that can be mapped by multiple processes and inherited at spawn. Lifetime
+  follows handles and mappings. QEMU/TCG-tested. It is not yet used by
+  `blksvc`, and handles cannot be transferred over an established channel
+  ([docs/33-shared-memory.md](docs/33-shared-memory.md)).
+- 🚧 Device-region capabilities: `OBJECT_TYPE_DEVICE_REGION`,
+  `SYS_DEVICE_MAP` (44) and `SYS_DEVICE_INFO` (45) allow a process to map a
+  kernel-granted MMIO or DMA region subject to READ/WRITE/INSPECT rights.
+  Ring 3 cannot create a region or name an arbitrary physical address.
+  Remaining gaps include a general DMA request API, IOMMU protection,
+  interrupt delivery to processes, port-I/O authority and a complete
+  device-control capability policy
+  ([docs/29-device-capabilities.md](docs/29-device-capabilities.md)).
+- 🚧 The adapters in `runtime/optional_drivers/` are stubs, not working
+  upstream Linux drivers.
 
-**M10 exit gate:** not passed. The framework, the ramdisk and a real device driver
-(virtio-blk) are boot-tested and ring-3 processes now run concurrently. Isolation is still to
-do: no driver runs in user space, and device capabilities (MMIO, DMA, interrupts) are undefined.
+**M10 exit gate:** not passed. Ring-3 process execution, shared memory,
+device-region mapping and a one-shot ring-3 virtio-blk test exist. The missing
+pieces are a persistent isolated driver-service lifecycle, runtime handle
+transfer, interrupt delivery, DMA isolation and a complete device authority
+model.
 
 ## M11 — Storage and filesystems 🚧
 
@@ -385,32 +387,43 @@ do: no driver runs in user space, and device capabilities (MMIO, DMA, interrupts
 
 ## M12 — Networking and graphics 🚧
 
-- 🚧 Network-interface objects (`net_interface.c`). The network stack is partial: ARP, IPv4, ICMP, UDP, DNS, DHCP, a TCP client and a one-connection-per-accept TCP listener (`tcplisten`, tested under QEMU) exist, and TCP loss recovery (RFC 5681 congestion window and fast retransmit, tested with `tcpsend` and `netdrop`); no SACK, no sockets API, no HTTP server yet.
-- 🚧 Display-surface objects (`display_surface.c`). There is no compositor yet.
-- 🚧 Network stack (`docs/10-network.md`): Intel e1000 driver (stage 1, built and
-  QEMU-tested: `net`, `net test` gets an ARP reply from the gateway); Ethernet and
-  ARP with a cache (stage 2); IPv4 and ICMP echo, where kernel-shell `ping 10.0.2.2`
-  gets replies (stage 3); a ring-3 `/bin/ping` through `SYS_NET_PING` (stage 4); UDP and
-  a DNS client, `nslookup` (stage 6); DHCP, `dhcp` (stage 7); TCP client with
-  `tcpget` (stage 8), which fetched a 16 KB page from a local HTTP server; an HTTP/1.1 client,
-  `fetch` (stage 9), and a Browser window that shows plain http:// pages as text (stage 10,
-  checked with screenshots). Built and
-  QEMU-tested only. Stage 5 (ping to internet addresses) is blocked here: the host
-  disables unprivileged ICMP. HTTPS (TLS 1.3, crypto primitives, certificate checks) is not started.
-- 🚧 Graphics: a virtio 1.0 transport and the virtio-gpu display list (`gpu`, `docs/12-graphics.md`, step 1 of 4). Resources, scanout and flushes are next.
-- 🚧 Desktop apps with windows: My Computer, Network, Settings, Terminal, Text Editor, Browser, About. The userspace `/bin` tools are still text-only, except that My Computer covers ls, cat, mkdir, touch, cp, rm and rmdir, Text Editor covers edit, and Network covers ping and nslookup. `find`, `echo`, `args`, `env`, `true` and `false` stay in the Terminal. A light and dark theme is set in Settings (in memory, so it resets at boot). QEMU-tested (screenshots) only.
-- 🚧 My Computer is an Explorer-style window over the ext4 volume: an Up button and the path, folders listed first, a click or Enter opens a folder, Backspace goes up, and a file's first 512 bytes show in a preview pane (binary files show as dots). A Settings window shows read-only information (signed-in user, accounts, screen size, version); nothing can be changed there yet. QEMU-tested (screenshots) only.
-- 🚧 A basic graphical desktop (`desktop` command): teal desktop, My Computer and
-  About windows, taskbar with clock, Start menu, a pointer driven by a PS/2
-  mouse (QEMU's default pointer; `kernel/src/ps2_mouse.c`) or a USB mouse. A Terminal icon opens a window that runs kernel shell commands (the recovery shell) and `exec <path>` for ring-3 programs, with output shown in the window. Moving the pointer redraws only the arrow; typing in the Text Editor window (`note.txt` in the root, arrows, Home, End, Delete, a Save button) redraws only that window; dragging a title bar moves an outline and redraws the window on release. Tested in QEMU only (screenshots; PS/2 and USB mouse emulation); not on
-  real hardware. Clicking the background does not close windows.
+- 🚧 Network-interface objects and a partial native network stack:
+  e1000, Ethernet, ARP, IPv4, ICMP, UDP, DNS, DHCP, TCP client and listener,
+  and TCP loss recovery/congestion control. The TCP implementation has no
+  SACK, window scaling, TIME_WAIT or sockets API. The HTTP/1.1 client supports
+  plain HTTP only; the desktop Browser renders text, numbered links and basic
+  BMP/PPM images. Network and browser paths are QEMU-tested; physical NIC
+  support is not claimed. See [docs/10-network.md](docs/10-network.md).
+- 🚧 TLS 1.3 cryptographic and client-handshake code exists, including
+  ChaCha20-Poly1305, X25519, SHA-256 and HKDF. It is not integrated with
+  `net_http.c`; certificate-chain and CertificateVerify validation are not
+  implemented. HTTPS is not supported.
+- 🚧 Display-surface objects and a virtio-GPU 2D presentation path exist:
+  resource creation, backing attachment, scanout, transfer and flush. The
+  framebuffer falls back to GOP when the virtio-GPU path is unavailable.
+- 🚧 A desktop compositor is implemented and used by the desktop when the
+  framebuffer format and memory requirements allow it. It uses off-screen
+  layers, alpha blending, soft shadows, a back buffer and damage tracking.
+  Without compositor support the desktop falls back to direct framebuffer
+  drawing. This is QEMU-tested; it is not a general-purpose GPU stack.
+  See [docs/12-graphics.md](docs/12-graphics.md).
+- 🚧 Desktop applications include My Computer, Network, Settings, Terminal,
+  Text Editor, Browser and About. The desktop has multiple themes, wallpapers,
+  window controls, taskbar, Start menu, file browsing and basic text editing.
+  The desktop Browser supports plain HTTP, text display, numbered links and
+  BMP/PPM images; it is not a modern browser engine. QEMU-tested only.
+- 🚧 My Computer provides basic browsing and file operations over the ext4
+  root. Network exposes ping and name lookup. The Terminal runs kernel-shell
+  commands and can execute native ring-3 programs. The Text Editor edits files
+  in the root filesystem.
 - ✅ Kernel event log (`log` command): a 512-event ring of scheduler, syscall,
   process, shell, input and exception events, printed automatically on a CPU
   exception. Machine-tested (`tests/shell-test.py`).
 - ✅ Input-device objects.
 
-**M12 exit gate:** not passed. The object frameworks exist. The network stack and
-the compositor do not.
+**M12 exit gate:** not passed. The native network stack still lacks a sockets
+API and several protocol features; HTTPS is not integrated; graphics and
+desktop functionality remain QEMU-focused and incomplete.
 
 ---
 
@@ -439,8 +452,8 @@ object system. They are not allowed to distort the native design.
   handles, objects and channels.
 - **Linux runtime**: a Linux syscall translation layer.
 - **BSD runtime**: a BSD syscall translation layer.
-- **Mac/Darwin compatibility subsystem** (`mac-darwin-compat`): Mach-O 64-bit loader, Darwin BSD & Mach trap translator, Mac-like case-insensitive filesystem, extended attributes, plist engine, bundle runner, CLI tools (sw_vers, defaults, plutil, uname, otool, open), and Cocoa/AppKit-to-X11 GUI application bridge.
-- **DoneJS JavaScript runtime subsystem** (`donejs-compat`): Freestanding C11 AST tree-walking JavaScript interpreter, CommonJS module loader (`require`), standard library (`path`, `fs`, `process`, `util`, `assert`, `events`, `buffer`, `os`, `stream`), Promises, microtasks, timers (`setTimeout`), and event loop draining for Helix OS.
+- **Mac/Darwin compatibility experiment** (`mac-darwin-compat`): Mach-O parsing, selected Darwin/Mach syscall translation scaffolding, a Mac-like filesystem model, plist/bundle parsing and small CLI/GUI examples. Arbitrary macOS binary loading, linking, framework compatibility and third-party application execution are not demonstrated.
+- **DoneJS runtime experiment** (`donejs-compat`): a freestanding C11 AST-based JavaScript interpreter with language/runtime feature work and hosted tests. Full ECMAScript/Node/DoneJS compatibility and end-to-end execution of real DoneJS applications on Helix are not demonstrated.
 
 ---
 
