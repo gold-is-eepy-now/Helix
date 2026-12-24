@@ -27,8 +27,11 @@ block commands. No other kernel's source was used.
 - Writes, SYNCHRONIZE CACHE, READ CAPACITY(16) (disks over 2 TiB are refused with a message), multiple
   LUNs, UAS, and non-SCSI subclasses.
 - Hot-plug: disks are found at boot only, because the USB stack enumerates only at boot.
-- High-speed data: as the rest of the stack does, EHCI is reset and every device runs at full speed through
-  the UHCI companions (64-byte bulk packets), so transfers are slow. 100 KB reads under TCG take seconds.
+- High-speed data: the storage driver uses UHCI bulk transfers. In the QEMU
+  companion topology, EHCI is handed off to UHCI and devices are serviced at
+  full/low speed (64-byte bulk packets). There is no native EHCI bulk-transfer
+  path; a platform without UHCI companions cannot use this storage path.
+  100 KB reads under TCG take seconds.
 - Error injection: QEMU gives no easy way to make a device stall, so the reset and halt-clearing paths are
   written to the spec but have not been exercised by a test.
 - Locking: bulk transfers share one set of buffers per controller, like control transfers. Do not call
