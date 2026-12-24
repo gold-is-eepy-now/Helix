@@ -327,8 +327,8 @@ Deferred on purpose, not done:
   process on its own kernel thread and `SYS_WAIT` (43) reaps it; a handle can be passed to the
   child with a rights subset, and `handle_transfer` requires the DUPLICATE right.
   `/bin/conctest` runs two children that exchange values with the parent over channels.
-  Cooperative only (ring 3 runs with interrupts masked, so processes switch at blocking
-  syscalls, yield or exit); no user-mode preemption, baseline x87/SSE2 state is preserved
+  Cooperative when this landed; ring-3 preemption was added in 0.5.117 (docs/28-processes.md).
+  Baseline x87/SSE2 state is preserved
   per kernel thread, AVX/XSAVE is not enabled, thread stacks and zombies are not reclaimed,
   and at most 16 processes may be unwaited. QEMU/TCG only. See docs/28-processes.md and
   docs/31-fpu-state.md.

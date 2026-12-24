@@ -1103,6 +1103,13 @@ def main():
             check("zombietest: " + label, label + ": ok", 120)
         check("zombietest: PASS", "zombietest: PASS", 120)
 
+        # --- ring-3 preemption: a spinning process must not starve a sleeping one ---
+        ser.send("preempttest\n")
+        for label in ["a sleeper is woken on time while another process spins (status 0)",
+                      "the timer switched threads at least 5 times during the run"]:
+            check("preempttest: " + label, label + ": ok", 90)
+        check("preempttest: PASS", "preempttest: PASS", 90)
+
         # --- the per-process authority mask: calls refused after pledge, no widening, inheritance ---
         ser.send("authtest\n")
         for label in ["the program's own checks pass (narrowing, no widening, inheritance)",

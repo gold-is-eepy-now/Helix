@@ -27,8 +27,15 @@
 
 /* Defined in usermode.S. */
 extern uint64_t usermode_run(uint64_t entry, uint64_t user_rsp, uint64_t *save,
-                             uint64_t user_cs, uint64_t user_ss);
+                             uint64_t user_cs, uint64_t user_ss, uint64_t user_rflags);
 extern void usermode_return(uint64_t *save, uint64_t status) __attribute__((noreturn));
+
+/* RFLAGS a ring-3 process starts with. Bit 1 is always set. With IF (bit 9) set, the timer
+ * interrupt reaches ring 3 and thread_tick can take the CPU from a process that never blocks.
+ * Only processes that own a kernel thread with a proc_t (launch, async) may run with IF set:
+ * the built-in test program has no process record for proc_switch to save. */
+#define USER_RFLAGS_MASKED  0x002ULL
+#define USER_RFLAGS_PREEMPT 0x202ULL
 
 #define USER_CODE_VA  0x400000ULL
 #define USER_STACK_VA 0x800000ULL   /* one page; the stack grows down from its top */
@@ -397,8 +404,10 @@ static bool build_argv(int argc, const char *const *argv, const env_block_t *env
  * address space and points the TSS at its kernel stack. So a process can block in a system
  * call (a channel wait, a sleep, a wait for a child) and other processes run meanwhile.
  *
- * Scheduling between processes is cooperative: ring 3 runs with interrupts masked, so a
- * process gives up the CPU only when it blocks, yields or exits.
+ * Processes are preempted: ring 3 runs with interrupts enabled, and when a process has used its
+ * quantum the timer interrupt (thread_tick) switches to another thread from inside the interrupt
+ * handler; the process resumes through the handler's iretq. Kernel code on a process's behalf (system
+ * calls) still runs with interrupts masked, so it is not preempted.
  *
  * Two ways to run one:
  *   launch()               on the caller's own kernel thread, waiting for it to exit (execve);
@@ -631,10 +640,11 @@ static int64_t launch(const uint8_t *img, size_t len, int argc, const char *cons
     thread_set_user_data(self, p);   /* from here a thread switch saves and restores the child */
     arch_fpu_reset();
     g_spawn_depth++;
-    thread_preempt_enable();         /* the child is active now: the timer leaves it alone */
+    thread_preempt_enable();         /* the child is active now; the timer may preempt it in ring 3 */
     int64_t status = (int64_t)usermode_run(p->entry, p->sp, p->save,
                                            gdt_user_code_selector(),
-                                           gdt_user_data_selector());
+                                           gdt_user_data_selector(),
+                                           USER_RFLAGS_PREEMPT);
 
     /* The child exited (usermode_exit unwound to here). Free its address space and pages,
      * then put the caller back exactly as it was. */
@@ -693,7 +703,8 @@ static void proc_thread_main(void) {
     proc_t *p = thread_user_data(thread_current());
     int64_t status = (int64_t)usermode_run(p->entry, p->sp, p->save,
                                            gdt_user_code_selector(),
-                                           gdt_user_data_selector());
+                                           gdt_user_data_selector(),
+                                           USER_RFLAGS_PREEMPT);
     proc_finish(p, status);
 }
 
@@ -883,7 +894,8 @@ int64_t usermode_run_test(void) {
     thread_preempt_enable();
     int64_t status = (int64_t)usermode_run(USER_CODE_VA, USER_STACK_VA + 4096u, g_save,
                                            gdt_user_code_selector(),
-                                           gdt_user_data_selector());
+                                           gdt_user_data_selector(),
+                                           USER_RFLAGS_MASKED);
     /* Reached through usermode_exit: back on the kernel's address space. */
     vmm_switch_as(&g_kernel_as);
     return status;

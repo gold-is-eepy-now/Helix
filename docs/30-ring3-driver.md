@@ -31,8 +31,8 @@ run on real hardware, not run under KVM.
   address into a descriptor can make the device read or write any physical memory. The capability
   model limits what a driver can *map*, not what the device it programs can *DMA to*.
 - **Polled.** Ring 3 receives no interrupts, so the driver spins on the used ring with a bound
-  (ring 3 runs with interrupts masked, so there is no timer to time it out with). While it spins,
-  other ring-3 processes do not run (scheduling is cooperative).
+  (the driver gets no interrupts of its own). Since 0.5.117 the timer preempts it, so other ring-3
+  processes do run while it spins; the bound is still an iteration count, not a time.
 - **Not a service yet.** `vblkdrv` runs one fixed script and exits. It does not register a block
   device or serve other processes. Putting the `blksvc` channel protocol in front of it is the next
   step, and it is slow (64 one-word messages per sector) until ring 3 has shared memory.

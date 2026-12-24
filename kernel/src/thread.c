@@ -370,12 +370,25 @@ void thread_tick(void) {
     if (cur == NULL || cur->state != THREAD_RUNNING) return;
     cur->ticks++;
     if (cur->ticks < THREAD_QUANTUM_TICKS) return;
-    /* Two cases must not switch threads: the interrupt came from ring 3 (the
-     * user code has no kernel context to save), or a process is active (its
-     * address space and kernel stack are global state; switching away and
-     * back in the middle of a process corrupts them). Keep the quantum, retry
-     * on the next tick. */
-    if (g_no_preempt != 0 || g_interrupt_frame[18] != g_kernel_cs || usermode_is_active()) return;
+    /* Not every tick may switch. Ring 3 is handled first below (switch from inside the handler).
+     * For ring 0, a thread with a process active is left alone: kernel code running for a process
+     * holds its address space and tables in globals. Keep the quantum, retry on the next tick. */
+    if (g_no_preempt != 0) return;
+    if (g_interrupt_frame[18] != g_kernel_cs) {
+        /* Interrupted ring 3. Unlike the kernel case below there is nothing to rebuild: the
+         * CPU already pushed the user context on this thread's kernel stack, and this handler
+         * is an ordinary kernel call chain on that stack. So switch the ordinary way
+         * (thread_yield saves this chain and resumes another thread); when this thread is
+         * scheduled again, thread_tick returns, the handler's iretq runs and the process
+         * continues. Only a thread with a process record is switched: proc_switch needs it to
+         * save the address space and tables. (The EOI went out before thread_tick.) */
+        if (thread_user_data(cur) == NULL) return;
+        if (rr_next_ready(cur) == NULL) return;
+        g_preempts++;
+        thread_yield();
+        return;
+    }
+    if (usermode_is_active()) return;
 
     thread_t *next = rr_next_ready(cur);
     if (next == NULL) return;

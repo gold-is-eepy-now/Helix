@@ -27,7 +27,8 @@ reason to add shared memory). It is memory, not hardware: no real driver is isol
 Negative control: a service that discards writes fails the read-back checks in `blksvctest`.
 
 ## Limits (honest list)
-- Cooperative: ring 3 runs with interrupts masked, so a process that never blocks starves the rest.
+- Preempted since 0.5.117 (see "Ring-3 preemption" below); before that ring 3 ran with interrupts
+  masked and a process that never blocked starved the rest.
 - Async thread stacks (32 KiB) and `thread_t` are never reclaimed; unwaited zombies leak;
   at most 16 unwaited processes.
 - Baseline x87/SSE2 state is saved per kernel thread with FXSAVE/FXRSTOR; AVX/XSAVE is not
@@ -58,11 +59,29 @@ inside one.
 
 Not protected yet (audit, not fixed): ext4, the network buffers, and the per-process tables
 (descriptors, handles of the running process) that are swapped on a context switch. Ring-3 processes
-are not preempted at all. Zombie cleanup is not done: a process that is never waited for keeps its
+were not preempted at the time (see "Ring-3 preemption" below). Zombie cleanup is not done: a process that is never waited for keeps its
 record and a slot of the 16-process limit, because the kernel does not track who a process's parent
 is. `objstress` result with `-DOBJECT_RACE_PROBE` (reference-count update widened): without the
 masks it fails on handle slots, the reference count and destruction (515 preemptions); with them it
 passes (719 preemptions), all under QEMU/TCG.
+
+### Ring-3 preemption (0.5.117)
+
+Processes started by `execve` or `SYS_SPAWN` now enter ring 3 with interrupts enabled (RFLAGS
+`0x202`, passed to `usermode_run`). When the 100 Hz timer interrupts ring 3 and the thread has used
+its quantum, `thread_tick` calls `thread_yield()` from inside the interrupt handler. That is an
+ordinary kernel call chain on the thread's own kernel stack, which already holds the user context
+the CPU pushed, so another thread simply runs; when this one is scheduled again the handler
+returns and `iretq` resumes the process. `proc_switch` saves and loads the address space and
+per-process tables as it already did for blocking system calls. The PIC EOI is sent before
+`thread_tick`, so a switch inside it does not stop the timer.
+
+What stays unpreemptible: system calls (interrupt gates, so kernel code on a process's behalf runs
+with interrupts masked), and the built-in `usermode` test program (no process record, still `0x002`).
+The check is `preempttest`: `/bin/preempttest` starts a spinner that never blocks and checks that its
+own 50 ms sleep takes under 300 ms. With the flag forced back to `0x002` the test does not pass (the
+run produced no result line and was killed by the harness timeout after 120 s, a hang rather than a
+clean FAIL). QEMU/TCG only; the quantum is `THREAD_QUANTUM_TICKS`, there are no priorities.
 
 ### Zombie reclaim (0.5.106)
 

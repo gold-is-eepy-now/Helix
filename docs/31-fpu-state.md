@@ -53,10 +53,11 @@ FPU operation with all three switching paths:
    the incoming thread before resuming its interrupt context.
 3. A thread that has never run receives the clean state captured at boot.
 
-Ring-3 execution is still cooperative and runs with interrupts masked. A ring-3
-process switches only when it enters a blocking/yielding syscall or exits. Its
-kernel thread's FPU image remains associated with that process across those
-switches.
+Since 0.5.117 ring-3 processes run with interrupts enabled and can be switched out by the timer
+(docs/28-processes.md, "Ring-3 preemption"), as well as at a blocking/yielding syscall or exit. The
+interrupt handler is built without SSE, so the process's live x87/SSE registers are intact when
+`thread_yield` saves them into its kernel thread's FPU image. `/bin/fputest` passes with preemption
+on (full suite run), but it is not a test built to be interrupted mid-computation.
 
 Synchronous `execve` is special: it runs the child on the caller's existing
 kernel thread. The launcher copies the caller's live FPU image to an aligned

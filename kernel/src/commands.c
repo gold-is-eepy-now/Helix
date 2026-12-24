@@ -842,6 +842,24 @@ static void cmd_authtest(int argc, char **argv) {
     console_write(ok ? "authtest: PASS\n" : "authtest: FAIL\n");
 }
 
+/* preempttest: ring-3 processes are preempted by the timer. /bin/preempttest starts a spinner that
+ * never blocks and checks that its own 50 ms sleep is not starved by it. This command also checks
+ * that the kernel counted timer-driven switches while it ran. */
+static void cmd_preempttest(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    console_write("Ring-3 preemption test\n");
+    bool ok = true;
+    uint64_t before = thread_preempt_count();
+    const char *av[2] = { "/bin/preempttest", NULL };
+    int64_t pid = usermode_spawn_async("/bin/preempttest", 1, av, -1, NULL, 0, 0);
+    int64_t status = pid > 0 ? usermode_wait((uint32_t)pid) : -1;
+    uint64_t switches = thread_preempt_count() - before;
+    ok &= ipctest_check(status == 0, "a sleeper is woken on time while another process spins (status 0)");
+    ok &= ipctest_check(switches >= 5, "the timer switched threads at least 5 times during the run");
+    console_write(ok ? "preempttest: PASS\n" : "preempttest: FAIL\n");
+}
+
 /* zombietest: processes nobody waits for used to fill the 16-slot table for good, so the 17th
  * spawn failed until reboot. Now spawn reclaims finished, unclaimed processes. 24 unwaited
  * /bin/faultprog runs go through; the table stays bounded; nothing leaks; a process that IS
@@ -3574,6 +3592,7 @@ const command_t helix_commands[] = {
     {"ipctest", "channel timeouts and wake-ups self-test", cmd_ipctest},
     {"threadtest", "thread lifecycle: finished threads are reaped and their stacks recycled", cmd_threadtest},
     {"authtest", "per-process authority mask: calls refused after pledge, no widening, children inherit", cmd_authtest},
+    {"preempttest", "ring-3 processes are preempted: a spinning process cannot starve a sleeper", cmd_preempttest},
     {"zombietest", "unwaited finished processes are reclaimed so spawn never sticks at the limit", cmd_zombietest},
     {"faulttest", "ring-3 processes that crash are contained (page fault, #UD, #GP, #DE, stack)", cmd_faulttest},
     {"objstress", "object/handle stress test with preempting threads", cmd_objstress},
