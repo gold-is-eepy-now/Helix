@@ -26,15 +26,25 @@ interface. Channels carry one 64-bit word, so a 512-byte sector is 64 messages (
 reason to add shared memory). It is memory, not hardware: no real driver is isolated yet.
 Negative control: a service that discards writes fails the read-back checks in `blksvctest`.
 
-## Limits (honest list)
-- Preempted since 0.5.117 (see "Ring-3 preemption" below); before that ring 3 ran with interrupts
-  masked and a process that never blocked starved the rest.
-- Async thread stacks (32 KiB) and `thread_t` are never reclaimed; unwaited zombies leak;
-  at most 16 unwaited processes.
-- Baseline x87/SSE2 state is saved per kernel thread with FXSAVE/FXRSTOR; AVX/XSAVE is not
-  enabled, there is no `<math.h>` implementation yet, and this has only been tested in QEMU.
-- No shared memory or process kill. Synchronous `execve` uses its caller's kernel thread and
-  explicitly saves/resets/restores the caller's FPU image around the nested child.
+## Current limits
+
+- Ring-3 processes have timer-driven preemption since 0.5.117. The scheduler is
+  single-CPU and round-robin, with no priorities or SMP support.
+- Kernel execution on behalf of a process (including system-call handling) is
+  not generally preempted. The built-in usermode test program is also outside
+  the asynchronous process model.
+- Thread stacks and thread records are reaped and recycled by `thread_reap()`;
+  the virtual stack address range is not reused. Async process records are
+  limited to 16. When the table is full, spawn can reclaim the oldest finished
+  process that nobody has waited for; that process's exit status is lost.
+- Shared memory is implemented through `SYS_SHM_CREATE` and device-region
+  mappings; see [docs/33-shared-memory.md](33-shared-memory.md). Handles can
+  be inherited at spawn, but cannot be transferred over an established channel.
+- There is no process-kill syscall, parent/child process tree, process groups
+  or signal model.
+- Baseline x87/SSE2 state is saved per kernel thread with FXSAVE/FXRSTOR.
+  AVX/XSAVE is not enabled. The process/FPU tests are QEMU/TCG-tested, not
+  validated on physical hardware.
 
 See [docs/31-fpu-state.md](31-fpu-state.md) for the FPU/SSE state format, switch path, and
 `/bin/fputest` coverage.
@@ -57,11 +67,14 @@ inside one.
 | Async process list (`usermode.c`) | spawn and wait mask interrupts around list edits | `/bin/conctest` (no dedicated race test) |
 | Run queue, channels, input queues | `thread_critical_enter/exit` (already) | `ipctest`, `input selftest` |
 
-Not protected yet (audit, not fixed): ext4, the network buffers, and the per-process tables
-(descriptors, handles of the running process) that are swapped on a context switch. Ring-3 processes
-were not preempted at the time (see "Ring-3 preemption" below). Zombie cleanup is not done: a process that is never waited for keeps its
-record and a slot of the 16-process limit, because the kernel does not track who a process's parent
-is. `objstress` result with `-DOBJECT_RACE_PROBE` (reference-count update widened): without the
+Still-open concurrency audit items: ext4 and network buffers do not yet have a
+complete locking strategy. The process's address space and per-process tables
+are switched by `proc_switch`; user code can be preempted while running, but
+syscall handling runs with interrupts masked, so the process-global syscall
+state is not switched halfway through a syscall. The scheduler is single-CPU.
+Zombie records are not reclaimed immediately on exit: when the async-process
+table fills, spawn reclaims the oldest finished, unclaimed record. There is no
+parent tracking, and the reclaimed process's exit status is lost. `objstress` result with `-DOBJECT_RACE_PROBE` (reference-count update widened): without the
 masks it fails on handle slots, the reference count and destruction (515 preemptions); with them it
 passes (719 preemptions), all under QEMU/TCG.
 
