@@ -55,6 +55,9 @@ static volatile uint8_t *g_com, *g_dev, *g_notify_reg;
 static uint8_t *g_dma;
 static uint64_t g_dma_phys;
 static uint16_t g_qsize, g_next_avail, g_last_used;
+static handle_t g_irq;                 /* 0 = poll */
+static volatile uint8_t *g_isr;        /* virtio ISR status byte: reading it deasserts the line */
+static uint32_t g_irqs, g_irq_timeouts;
 
 static void check(int ok, const char *label)
 {
@@ -96,8 +99,22 @@ static int request(uint32_t type, uint64_t sector, uint8_t *data)
     __asm__ volatile("" ::: "memory");
     *(volatile uint16_t *)g_notify_reg = 0;               /* ring the doorbell for queue 0 */
 
+    if (g_irq != 0) {
+        /* Interrupt mode: sleep until the device raises its line, read the ISR byte (that makes the
+         * device drop the line), then let the kernel unmask it. A timeout is a failure, not a poll. */
+        /* The line may be shared with another device, so a wake-up can be someone else's: if the
+         * used ring has not moved, ack and wait again (a few times) before giving up. */
+        for (int tries = 0; *used_idx == g_last_used; tries++) {
+            int64_t n = helix_irq_wait(g_irq, 2000);
+            if (n <= 0) { g_irq_timeouts++; return 0xFF; }
+            g_irqs += (uint32_t)n;
+            (void)*g_isr;
+            (void)helix_irq_ack(g_irq);
+            if (tries >= 8) return 0xFE;                  /* woken repeatedly, nothing completed */
+        }
+    } else
     for (uint32_t i = 0; *used_idx == g_last_used; i++) {
-        if (i > SPIN_LIMIT) return 0xFF;                  /* ring 3 has no timer interrupt to count */
+        if (i > SPIN_LIMIT) return 0xFF;                  /* polled: no timer to count with */
         __asm__ volatile("pause");
     }
     g_last_used++;
@@ -114,6 +131,8 @@ int main(int argc, char **argv)
     uint32_t device_off = (uint32_t)strtoul(argv[4], NULL, 0);
     size_t bar_pages = strtoul(argv[5], NULL, 0);
     handle_t bar = HELIX_INHERITED_HANDLE, dma = HELIX_INHERITED_HANDLE + 1;
+    uint32_t isr_off = 0;
+    if (argc >= 7) { g_irq = HELIX_INHERITED_HANDLE + 2; isr_off = (uint32_t)strtoul(argv[6], NULL, 0); }
 
     printf("ring-3 virtio-blk driver\n");
     check(helix_device_map(bar, (void *)BAR_VA, bar_pages, 1) == 0, "map the device registers");
@@ -123,6 +142,7 @@ int main(int argc, char **argv)
     if (g_failed) return 1;
     g_com = (volatile uint8_t *)(BAR_VA + common_off);
     g_dev = (volatile uint8_t *)(BAR_VA + device_off);
+    g_isr = (volatile uint8_t *)(BAR_VA + isr_off);
     g_dma = (uint8_t *)DMA_VA;
     g_dma_phys = info[0];
     memset(g_dma, 0, 4 * 4096);
@@ -158,6 +178,13 @@ int main(int argc, char **argv)
     check(r16(C_QUEUE_ENABLE) == 1, "enable the queue");
     w8(C_DEVICE_STATUS, ST_ACK | ST_DRIVER | ST_FEATURES_OK | ST_DRIVER_OK);
 
+    /* The kernel left the line masked when it made the interrupt object; the first ack opens it. */
+    if (g_irq != 0) {
+        /* A handle to something else is not an interrupt capability. */
+        check(helix_irq_wait(bar, 1) == -1 && helix_irq_ack(bar) == -1, "interrupt calls on a non-interrupt handle are refused");
+        check(helix_irq_ack(g_irq) == 0, "unmask the device's interrupt line");
+    }
+
     uint64_t capacity = *(volatile uint32_t *)g_dev | ((uint64_t)*(volatile uint32_t *)(g_dev + 4) << 32);
     printf("  vblkdrv capacity is %llu sectors\n", (unsigned long long)capacity);
     check(capacity == 2048, "the device reports 2048 sectors (the 1 MiB disk the harness made)");
@@ -178,6 +205,13 @@ int main(int argc, char **argv)
     int past = request(T_IN, capacity + 10, buf);
     check(past != 0 && past != 0xFF, "a read past the end of the disk gets an error status from the device");
     check(request(T_IN, 5, buf) == 0 && memcmp(buf, want, 512) == 0, "the driver still works after the error");
+
+    if (g_irq != 0) {
+        printf("  vblkdrv: %u interrupts, %u timeouts\n", (unsigned)g_irqs, (unsigned)g_irq_timeouts);
+        check(g_irqs >= 6 && g_irq_timeouts == 0, "every request was completed by a delivered interrupt");
+    } else {
+        printf("  vblkdrv: no interrupt capability, polled\n");
+    }
 
     /* Stop the device before this process, and its DMA buffer, go away. */
     w8(C_DEVICE_STATUS, 0);

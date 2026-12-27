@@ -15,6 +15,7 @@
 #include "io.h"
 #include "panic.h"
 #include "usermode.h"
+#include "irq.h"
 #include "pic.h"
 #include "pit.h"
 #include "thread.h"
@@ -186,6 +187,9 @@ void isr_handler(registers_t *regs) {
             thread_tick();
             return;
         }
+        /* A ring-3 driver may own this line (irq.h): it counts the interrupt and masks the line
+         * until the driver acks. Mask before EOI so a level-triggered line cannot re-enter. */
+        (void)irq_object_fire(irq);
         pic_send_eoi(irq);
         return;
     }

@@ -337,13 +337,16 @@ Deferred on purpose, not done:
   - `/bin/blksvc` owns a 16-sector RAM disk in its own address space and
     serves clients over a channel. It demonstrates the service shape, not
     hardware access.
+  - Interrupt delivery to ring 3 (0.5.122): `OBJECT_TYPE_IRQ`, `SYS_IRQ_WAIT` (48),
+    `SYS_IRQ_ACK` (49); `vblkdrv` completes requests by interrupt. 8259 only,
+    QEMU/TCG only ([docs/38-irq-delivery.md](docs/38-irq-delivery.md)).
   - `/bin/vblkdrv` is a one-shot ring-3 virtio-blk test driver. The kernel
     grants register and DMA-region handles; the process negotiates the device,
     submits polled I/O and exits after the test. The host-side disk check
     verifies that the I/O crossed the guest boundary
     ([docs/30-ring3-driver.md](docs/30-ring3-driver.md)).
   - Neither is a persistent service that registers a device and serves other
-    clients. Ring-3 interrupt delivery is absent and there is no IOMMU, so
+    clients. Port I/O is absent and there is no IOMMU, so
     device DMA is not isolated from arbitrary physical memory.
 - ✅ Kernel-resident virtio-blk driver on the virtio 1.0 transport. It registers
   `vblk1`; the `fat` command reads FAT32 from it and `vblk selftest`
@@ -358,7 +361,7 @@ Deferred on purpose, not done:
   kernel-granted MMIO or DMA region subject to READ/WRITE/INSPECT rights.
   Ring 3 cannot create a region or name an arbitrary physical address.
   Remaining gaps include a general DMA request API, IOMMU protection,
-  interrupt delivery to processes, port-I/O authority and a complete
+  port-I/O authority and a complete
   device-control capability policy
   ([docs/29-device-capabilities.md](docs/29-device-capabilities.md)).
 - 🚧 The adapters in `runtime/optional_drivers/` are stubs, not working
@@ -367,7 +370,7 @@ Deferred on purpose, not done:
 **M10 exit gate:** not passed. Ring-3 process execution, shared memory,
 device-region mapping and a one-shot ring-3 virtio-blk test exist. The missing
 pieces are a persistent isolated driver-service lifecycle, runtime handle
-transfer, interrupt delivery, DMA isolation and a complete device authority
+transfer, port I/O, DMA isolation and a complete device authority
 model.
 
 ## M11 — Storage and filesystems 🚧

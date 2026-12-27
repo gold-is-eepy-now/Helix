@@ -30,7 +30,7 @@ run on real hardware, not run under KVM.
 - **No isolation against a hostile driver.** There is no IOMMU here: a driver that writes a wrong
   address into a descriptor can make the device read or write any physical memory. The capability
   model limits what a driver can *map*, not what the device it programs can *DMA to*.
-- **Polled.** Ring 3 receives no interrupts, so the driver spins on the used ring with a bound
+- **Polled unless it holds an interrupt capability** (docs/38). Without one, ring 3 receives no interrupts, so the driver spins on the used ring with a bound
   (the driver gets no interrupts of its own). Since 0.5.117 the timer preempts it, so other ring-3
   processes do run while it spins; the bound is still an iteration count, not a time.
 - **Not a service yet.** `vblkdrv` runs one fixed script and exits. It does not register a block

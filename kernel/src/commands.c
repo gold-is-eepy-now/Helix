@@ -49,6 +49,7 @@
 #include "virtio.h"
 #include "virtio_blk.h"
 #include "device.h"
+#include "irq.h"
 #include "uhandle.h"
 #include "acpi.h"
 #include "pci.h"
@@ -2170,26 +2171,37 @@ static void cmd_rdrv(int argc, char **argv) {
     object_t *bar = device_region_create(lay.bar_phys, (uint64_t)pages * 4096u, true);
     object_t *buf = device_region_create(dma, 4 * 4096, false);
     handle_table_t *kt = grant_table();
-    handle_t hs[2] = { 0, 0 };
+    handle_t hs[3] = { 0, 0, 0 };
     if (bar != NULL) hs[0] = handle_create(kt, bar, OBJECT_RIGHT_ALL);
     if (buf != NULL) hs[1] = handle_create(kt, buf, OBJECT_RIGHT_ALL);
+    /* Third capability, if the device's PCI Interrupt Line names a PIC line: the right to wait for
+     * that interrupt (docs/38-irq-delivery.md). Without it the driver polls, as before. */
+    object_t *irq = NULL;
+    if (lay.isr_off != 0 && lay.irq_line >= 1 && lay.irq_line <= 15) irq = irq_object_create(lay.irq_line);
+    if (irq != NULL) hs[2] = handle_create(kt, irq, OBJECT_RIGHT_ALL);
+    kprintf("rdrv: PCI interrupt line %u, interrupt capability %s\n", (unsigned)lay.irq_line,
+            hs[2] != 0 ? "granted" : "not granted (polling)");
     int64_t st = -1;
     if (hs[0] != 0 && hs[1] != 0) {
-        char a1[21], a2[21], a3[21], a4[21], a5[21];
+        char a1[21], a2[21], a3[21], a4[21], a5[21], a6[21];
         devtest_dec(a1, lay.common_off);
         devtest_dec(a2, lay.notify_off);
         devtest_dec(a3, lay.notify_mult);
         devtest_dec(a4, lay.device_off);
         devtest_dec(a5, pages);
-        const char *av[7] = { "/bin/vblkdrv", a1, a2, a3, a4, a5, NULL };
-        uint32_t rights[2] = { OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
-                               OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_INSPECT };
-        int64_t pid = usermode_spawn_async_from("/bin/vblkdrv", 6, av, kt, hs, rights, 2);
+        devtest_dec(a6, lay.isr_off);
+        const char *av[8] = { "/bin/vblkdrv", a1, a2, a3, a4, a5, hs[2] != 0 ? a6 : NULL, NULL };
+        uint32_t rights[3] = { OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
+                               OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_INSPECT,
+                               OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE };
+        int64_t pid = usermode_spawn_async_from("/bin/vblkdrv", hs[2] != 0 ? 7 : 6, av, kt, hs, rights,
+                                                hs[2] != 0 ? 3 : 2);
         if (pid > 0) st = usermode_wait((uint32_t)pid);
     }
-    for (int i = 0; i < 2; i++) if (hs[i] != 0) handle_close(kt, hs[i]);
+    for (int i = 0; i < 3; i++) if (hs[i] != 0) handle_close(kt, hs[i]);
     if (bar != NULL) object_release(bar);
     if (buf != NULL) object_release(buf);
+    if (irq != NULL) object_release(irq);
     /* A driver that exited cleanly reset the device first, so the device no longer touches the
      * buffer and the frames can go back. After a failure the device may still be using them, so
      * they are deliberately leaked rather than handed to someone else. */

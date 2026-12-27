@@ -58,6 +58,8 @@ typedef struct {
     uint32_t common_off, notify_off, device_off;   /* offsets of the three structures in it */
     uint32_t notify_mult;
     uint32_t span;                   /* bytes from the BAR base to the end of the last structure */
+    uint32_t isr_off;                /* the ISR status byte (reading it clears the interrupt), 0 if none */
+    uint8_t irq_line;                /* PCI Interrupt Line register: the PIC line, 0 or 0xFF if unrouted */
 } virtio_layout_t;
 
 /* Find the index-th virtio device with this PCI device ID, turn on its memory decoding and bus

@@ -71,6 +71,8 @@ enum {
     SYSCALL_DEVICE_INFO,      /* device_info(handle, out[2]) -> 0 or -1: out = {phys, bytes}; needs INSPECT */
     SYSCALL_SHM_CREATE,       /* shm_create(pages) -> handle (READ|WRITE|DUPLICATE|INSPECT), or -1; see docs/33 */
     SYSCALL_PLEDGE,           /* pledge(mask) -> 0 or -1: keep only the AUTH_* bits in mask; never widens; see docs/37 */
+    SYSCALL_IRQ_WAIT,         /* irq_wait(handle, timeout_ms) -> interrupts counted (>=1), 0 on timeout, -1 error; needs READ; docs/38 */
+    SYSCALL_IRQ_ACK,          /* irq_ack(handle) -> 0 or -1: unmask the line again; needs WRITE; docs/38 */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */

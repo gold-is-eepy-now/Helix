@@ -31,7 +31,7 @@ The ring-3 driver work is experimental and does not yet replace those paths.
 | Networking | e1000, Ethernet, ARP, IPv4, ICMP, UDP, DNS, DHCP, TCP client/listener and plain HTTP client | No HTTPS in the browser/HTTP client, no sockets API, and several protocol limitations remain. |
 | Graphics | GOP framebuffer, virtio-GPU 2D resource/scanout/flush path, desktop compositor with layers and damage tracking | QEMU-tested path; no general GPU acceleration or mature graphics API. |
 | Input | PS/2 and UHCI HID input feed the input-device subsystem | EHCI is handoff-only, xHCI is discovery-only, Apple top-case support is a probe, and hardware validation remains incomplete. |
-| Driver experiments | Device-region capabilities, shared memory and a one-shot ring-3 virtio-blk experiment | No complete persistent userspace driver service model, no IOMMU protection and no ring-3 interrupt delivery. |
+| Driver experiments | Device-region capabilities, shared memory and a one-shot ring-3 virtio-blk experiment | No complete persistent userspace driver service model, no IOMMU protection and no port I/O. Ring-3 interrupt delivery exists for 8259 lines (QEMU only, docs/38). |
 
 See [ROADMAP.md](../ROADMAP.md) for milestone status and exit criteria. The
 subsystem documents linked below contain implementation details and test scope.

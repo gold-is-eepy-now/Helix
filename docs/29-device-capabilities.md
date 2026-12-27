@@ -36,8 +36,8 @@ The first real user of these calls is `/bin/vblkdrv` (docs/30-ring3-driver.md).
 - A read-write handle on a RAM page lets the process write, and the kernel sees the data.
 - The MMIO case passes a high canonical address whose one-page endpoint would wrap to zero;
   `SYS_DEVICE_MAP` refuses it before touching the shared kernel page tables.
-- It does not show that a driver can run in ring 3: there is no DMA memory, no interrupt delivery,
-  no port I/O, and no IOMMU. A ring-3 driver that can program a DMA-capable device can make the
+- It does not show that a driver can run in ring 3: there is no DMA memory, no port I/O
+  (interrupt delivery came later: docs/38), and no IOMMU. A ring-3 driver that can program a DMA-capable device can make the
   device read or write any memory, so isolation against a hostile driver is NOT provided yet.
 - Not tested on real hardware.
 

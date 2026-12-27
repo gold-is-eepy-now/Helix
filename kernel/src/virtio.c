@@ -22,12 +22,17 @@
 #define PCI_COMMAND     0x04u
 #define PCI_CMD_MEMORY  0x2u
 #define PCI_CMD_BUSMASTER 0x4u
+/* Interrupt Disable: the kernel polls its own virtio devices and never reads the ISR byte, so a
+ * level-triggered line would stay asserted after the first completion and wedge any ring-3 driver
+ * sharing it (docs/38). */
+#define PCI_CMD_INTX_OFF  0x400u
 #define PCI_CAP_PTR     0x34u
 #define PCI_BAR0        0x10u
 #define PCI_CAP_VENDOR  0x09u
 
 #define CAP_COMMON      1u
 #define CAP_NOTIFY      2u
+#define CAP_ISR         3u
 #define CAP_DEVICE      4u
 
 /* Offsets in the common configuration (virtio 1.0, section 4.1.4.3). */
@@ -147,7 +152,7 @@ bool virtio_open(virtio_dev_t *dev, uint16_t device_id) {
 
     uint32_t cmd = cfg32(&dev->fn, PCI_COMMAND);
     pci_config_write32(dev->fn.bus, dev->fn.device, dev->fn.function, PCI_COMMAND,
-                       (cmd & 0xFFFFu) | PCI_CMD_MEMORY | PCI_CMD_BUSMASTER);
+                       (cmd & 0xFFFFu) | PCI_CMD_MEMORY | PCI_CMD_BUSMASTER | PCI_CMD_INTX_OFF);
     if (!read_caps(dev)) {
         klog_note(KLOG_DESKTOP, "[virtio] device %04x has no usable register layout\n", device_id);
         return false;
@@ -262,6 +267,8 @@ bool virtio_probe_layout(uint16_t device_id, size_t index, virtio_layout_t *out)
     if ((cfg32(&fn, 0x04) & (1u << 20)) == 0) return false;               /* no capability list */
 
     int bar_used = -1;
+    int isr_bar = -1;
+    uint32_t isr_off = 0;
     bool have_common = false, have_notify = false;
     uint8_t pos = cfg8(&fn, PCI_CAP_PTR) & 0xFCu;
     for (int guard = 0; pos != 0 && guard < 48; guard++) {
@@ -270,6 +277,7 @@ bool virtio_probe_layout(uint16_t device_id, size_t index, virtio_layout_t *out)
             uint8_t bar = cfg8(&fn, pos + 4u);
             uint32_t off = cfg32(&fn, pos + 8u);
             uint32_t len = cfg32(&fn, pos + 12u);
+            if (type == CAP_ISR) { isr_bar = bar; isr_off = off; }
             if (type == CAP_COMMON || type == CAP_NOTIFY || type == CAP_DEVICE) {
                 if (bar >= 6 || (bar_used >= 0 && bar_used != bar)) return false;   /* one BAR only */
                 bar_used = bar;
@@ -285,6 +293,10 @@ bool virtio_probe_layout(uint16_t device_id, size_t index, virtio_layout_t *out)
         pos = cfg8(&fn, pos + 1u) & 0xFCu;
     }
     if (!have_common || !have_notify || bar_used < 0) return false;
+    if (isr_bar == bar_used && isr_off + 1u <= 0x100000u) {
+        out->isr_off = isr_off;
+        if (isr_off + 1u > out->span) out->span = isr_off + 1u;
+    }
 
     uint32_t lo = cfg32(&fn, PCI_BAR0 + 4u * (uint32_t)bar_used);
     if ((lo & 1u) != 0) return false;                                      /* an I/O BAR */
@@ -292,6 +304,7 @@ bool virtio_probe_layout(uint16_t device_id, size_t index, virtio_layout_t *out)
     if (((lo >> 1) & 3u) == 2u) phys |= (uint64_t)cfg32(&fn, PCI_BAR0 + 4u * (uint32_t)(bar_used + 1)) << 32;
     if (phys == 0 || (phys & 0xFFFu) != 0) return false;
     out->bar_phys = phys;
+    out->irq_line = cfg8(&fn, 0x3Cu);
 
     uint32_t cmd = cfg32(&fn, PCI_COMMAND);
     pci_config_write32(fn.bus, fn.device, fn.function, PCI_COMMAND,

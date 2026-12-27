@@ -31,6 +31,7 @@
 #include "time.h"
 #include "channel.h"
 #include "device.h"
+#include "irq.h"
 #include "uhandle.h"
 #include "usermode.h"
 #include "vmm.h"
@@ -83,6 +84,8 @@ static uint64_t handle_execve(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4
 static uint64_t handle_debug_write(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_open(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_pledge(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_irq_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_irq_ack(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_fd_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_lseek(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 
@@ -112,6 +115,8 @@ void syscall_init(void) {
     syscall_table[SYSCALL_DEVICE_INFO]  = handle_device_info;
     syscall_table[SYSCALL_SHM_CREATE]   = handle_shm_create;
     syscall_table[SYSCALL_PLEDGE]       = handle_pledge;
+    syscall_table[SYSCALL_IRQ_WAIT]     = handle_irq_wait;
+    syscall_table[SYSCALL_IRQ_ACK]      = handle_irq_ack;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -680,6 +685,31 @@ static uint64_t handle_device_info(uint64_t a1, uint64_t a2, uint64_t a3, uint64
     uint64_t *out = (uint64_t *)(uintptr_t)a2;
     out[0] = phys;
     out[1] = bytes;
+    return 0;
+}
+
+/* SYS_IRQ_WAIT(handle, timeout_ms): park until the IRQ line fires or the timeout passes. Returns
+ * how many interrupts were counted since the last wait (>= 1), 0 on timeout, -1 for a bad handle
+ * or a missing READ right. Capped at 60 s like SYS_SLEEP_MS. */
+static uint64_t handle_irq_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (!usermode_is_active() || a1 > UINT32_MAX) return UINT64_MAX;
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a1, OBJECT_RIGHT_READ, OBJECT_TYPE_IRQ);
+    if (obj == NULL) return UINT64_MAX;
+    uint32_t ms = a2 > 60000u ? 60000u : (uint32_t)a2;
+    uint32_t n = irq_object_wait(obj, ms);
+    object_release(obj);
+    return n;
+}
+
+/* SYS_IRQ_ACK(handle): the driver has serviced the device; let the line fire again. Needs WRITE. */
+static uint64_t handle_irq_ack(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    if (!usermode_is_active() || a1 > UINT32_MAX) return UINT64_MAX;
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a1, OBJECT_RIGHT_WRITE, OBJECT_TYPE_IRQ);
+    if (obj == NULL) return UINT64_MAX;
+    irq_object_ack(obj);
+    object_release(obj);
     return 0;
 }
 

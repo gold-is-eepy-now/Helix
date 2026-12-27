@@ -97,6 +97,8 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_DEVICE_MAP         44   /* device_map(handle, va, pages, writable) -> 0 or -1 */
 #define SYS_DEVICE_INFO        45   /* device_info(handle, out[2]) -> 0 or -1; needs INSPECT */
 #define SYS_PLEDGE             47   /* pledge(mask) -> 0 or -1: keep only the AUTH_* bits in mask; never widens */
+#define SYS_IRQ_WAIT           48   /* irq_wait(handle, timeout_ms) -> count >= 1, 0 on timeout, -1 error; needs READ */
+#define SYS_IRQ_ACK            49   /* irq_ack(handle) -> 0 or -1: unmask the line; needs WRITE */
 #define SYS_SHM_CREATE         46   /* shm_create(pages) -> handle, or -1 */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
@@ -191,6 +193,16 @@ uint64_t helix_object_count(void);
 #define HELIX_AUTH_PROC  0x20ULL
 #define HELIX_AUTH_INFO  0x40ULL
 #define HELIX_AUTH_ALL   0x7fULL
+/* Wait for an interrupt-line handle to fire (count >= 1), 0 on timeout, -1 on error; then ack to
+ * let the line fire again once the device has been serviced (docs/38-irq-delivery.md). */
+static inline int64_t helix_irq_wait(uint32_t handle, uint32_t timeout_ms)
+{
+    return (int64_t)helix_syscall(SYS_IRQ_WAIT, handle, timeout_ms, 0, 0, 0, 0, 0);
+}
+static inline int helix_irq_ack(uint32_t handle)
+{
+    return helix_syscall(SYS_IRQ_ACK, handle, 0, 0, 0, 0, 0, 0) == UINT64_MAX ? -1 : 0;
+}
 static inline int helix_pledge(uint64_t keep)
 {
     return helix_syscall(SYS_PLEDGE, keep, 0, 0, 0, 0, 0, 0) == UINT64_MAX ? -1 : 0;

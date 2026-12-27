@@ -41,6 +41,15 @@ void pic_clear_mask(uint8_t irq) {
     uint16_t port = (irq < 8) ? PIC1_DATA : PIC2_DATA;
     uint8_t bit = (uint8_t)(irq & 7u);
     outb(port, (uint8_t)(inb(port) & ~(1u << bit)));
+    /* A slave line (8-15) reaches the CPU only through the master's cascade input, IRQ2. */
+    if (irq >= 8) outb(PIC1_DATA, (uint8_t)(inb(PIC1_DATA) & ~(1u << 2)));
+}
+
+/* The ELCR is a standard PC chipset register (present on PIIX and ICH); a machine without one
+ * ignores the write. */
+void pic_set_level_trigger(uint8_t irq) {
+    uint16_t port = (irq < 8) ? 0x4D0u : 0x4D1u;
+    outb(port, (uint8_t)(inb(port) | (1u << (irq & 7u))));
 }
 
 void pic_send_eoi(uint8_t irq) {
