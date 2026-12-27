@@ -24,6 +24,7 @@ typedef enum {
     OBJECT_TYPE_INPUT_DEVICE,
     OBJECT_TYPE_DEVICE_REGION,   /* a range of physical memory a driver may map (device.h) */
     OBJECT_TYPE_IRQ,             /* one hardware interrupt line a driver may wait on (irq.h) */
+    OBJECT_TYPE_IOPORT,          /* a range of I/O ports a driver may read and write through the kernel (ioport.h) */
 } object_type_t;
 
 enum {

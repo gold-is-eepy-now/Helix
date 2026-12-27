@@ -73,6 +73,8 @@ enum {
     SYSCALL_PLEDGE,           /* pledge(mask) -> 0 or -1: keep only the AUTH_* bits in mask; never widens; see docs/37 */
     SYSCALL_IRQ_WAIT,         /* irq_wait(handle, timeout_ms) -> interrupts counted (>=1), 0 on timeout, -1 error; needs READ; docs/38 */
     SYSCALL_IRQ_ACK,          /* irq_ack(handle) -> 0 or -1: unmask the line again; needs WRITE; docs/38 */
+    SYSCALL_IOPORT_IN,        /* ioport_in(handle, offset, size) -> value, or UINT64_MAX on error; needs READ; docs/39 */
+    SYSCALL_IOPORT_OUT,       /* ioport_out(handle, offset, size, value) -> 0 or -1; needs WRITE; docs/39 */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */

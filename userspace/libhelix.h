@@ -99,6 +99,8 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_PLEDGE             47   /* pledge(mask) -> 0 or -1: keep only the AUTH_* bits in mask; never widens */
 #define SYS_IRQ_WAIT           48   /* irq_wait(handle, timeout_ms) -> count >= 1, 0 on timeout, -1 error; needs READ */
 #define SYS_IRQ_ACK            49   /* irq_ack(handle) -> 0 or -1: unmask the line; needs WRITE */
+#define SYS_IOPORT_IN          50   /* ioport_in(handle, offset, size) -> value or UINT64_MAX; needs READ */
+#define SYS_IOPORT_OUT         51   /* ioport_out(handle, offset, size, value) -> 0 or -1; needs WRITE */
 #define SYS_SHM_CREATE         46   /* shm_create(pages) -> handle, or -1 */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
@@ -202,6 +204,18 @@ static inline int64_t helix_irq_wait(uint32_t handle, uint32_t timeout_ms)
 static inline int helix_irq_ack(uint32_t handle)
 {
     return helix_syscall(SYS_IRQ_ACK, handle, 0, 0, 0, 0, 0, 0) == UINT64_MAX ? -1 : 0;
+}
+/* Port I/O through an I/O-port capability (docs/39-port-io.md). `size` is 1, 2 or 4 bytes and
+ * `offset` counts from the start of the range. in returns -1 on error, else the value (so a 32-bit
+ * read comes back as a non-negative int64_t). */
+static inline int64_t helix_ioport_in(uint32_t handle, uint32_t offset, uint32_t size)
+{
+    uint64_t r = helix_syscall(SYS_IOPORT_IN, handle, offset, size, 0, 0, 0, 0);
+    return r == UINT64_MAX ? -1 : (int64_t)r;
+}
+static inline int helix_ioport_out(uint32_t handle, uint32_t offset, uint32_t size, uint32_t value)
+{
+    return helix_syscall(SYS_IOPORT_OUT, handle, offset, size, value, 0, 0, 0) == UINT64_MAX ? -1 : 0;
 }
 static inline int helix_pledge(uint64_t keep)
 {

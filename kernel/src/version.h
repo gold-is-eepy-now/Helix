@@ -3,9 +3,9 @@
 #define HELIX_VERSION_H
 
 #define HELIX_NAME    "Helix OS"
-#define HELIX_VERSION "0.5.122-dev.20261227"
+#define HELIX_VERSION "0.5.123-dev.20261228"
 #define HELIX_CODENAME "Lattice"
-#define HELIX_BUILD_DATE "2026-12-27"
+#define HELIX_BUILD_DATE "2026-12-28"
 #define HELIX_SHELL   "helixsh"
 
 #endif /* HELIX_VERSION_H */

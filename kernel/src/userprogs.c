@@ -68,6 +68,8 @@ extern const uint8_t user_blob_faultprog_start[];
 extern const uint8_t user_blob_faultprog_end[];
 extern const uint8_t user_blob_preempttest_start[];
 extern const uint8_t user_blob_preempttest_end[];
+extern const uint8_t user_blob_iotest_start[];
+extern const uint8_t user_blob_iotest_end[];
 extern const uint8_t user_blob_authtest_start[];
 extern const uint8_t user_blob_authtest_end[];
 extern const uint8_t user_blob_anstest_start[];
@@ -107,6 +109,7 @@ static const userprog_t g_progs[] = {
     { "faultprog", "/bin/faultprog", user_blob_faultprog_start, user_blob_faultprog_end },
     { "authtest", "/bin/authtest", user_blob_authtest_start, user_blob_authtest_end },
     { "preempttest", "/bin/preempttest", user_blob_preempttest_start, user_blob_preempttest_end },
+    { "iotest", "/bin/iotest", user_blob_iotest_start, user_blob_iotest_end },
     { "anstest", "/bin/anstest", user_blob_anstest_start, user_blob_anstest_end },
 };
 

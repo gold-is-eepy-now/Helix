@@ -340,13 +340,16 @@ Deferred on purpose, not done:
   - Interrupt delivery to ring 3 (0.5.122): `OBJECT_TYPE_IRQ`, `SYS_IRQ_WAIT` (48),
     `SYS_IRQ_ACK` (49); `vblkdrv` completes requests by interrupt. 8259 only,
     QEMU/TCG only ([docs/38-irq-delivery.md](docs/38-irq-delivery.md)).
+  - Port I/O for ring 3 (0.5.123): `OBJECT_TYPE_IOPORT`, `SYS_IOPORT_IN` (50),
+    `SYS_IOPORT_OUT` (51); tested on the CMOS ports only, QEMU/TCG
+    ([docs/39-port-io.md](docs/39-port-io.md)).
   - `/bin/vblkdrv` is a one-shot ring-3 virtio-blk test driver. The kernel
     grants register and DMA-region handles; the process negotiates the device,
     submits polled I/O and exits after the test. The host-side disk check
     verifies that the I/O crossed the guest boundary
     ([docs/30-ring3-driver.md](docs/30-ring3-driver.md)).
   - Neither is a persistent service that registers a device and serves other
-    clients. Port I/O is absent and there is no IOMMU, so
+    clients. There is no IOMMU, so
     device DMA is not isolated from arbitrary physical memory.
 - ✅ Kernel-resident virtio-blk driver on the virtio 1.0 transport. It registers
   `vblk1`; the `fat` command reads FAT32 from it and `vblk selftest`
@@ -361,7 +364,7 @@ Deferred on purpose, not done:
   kernel-granted MMIO or DMA region subject to READ/WRITE/INSPECT rights.
   Ring 3 cannot create a region or name an arbitrary physical address.
   Remaining gaps include a general DMA request API, IOMMU protection,
-  port-I/O authority and a complete
+  a complete
   device-control capability policy
   ([docs/29-device-capabilities.md](docs/29-device-capabilities.md)).
 - 🚧 The adapters in `runtime/optional_drivers/` are stubs, not working
@@ -485,3 +488,11 @@ object system. They are not allowed to distort the native design.
   [the HDA notes](docs/36-hda-audio.md).
 - General codec routing, userspace playback, mixing, capture and physical
   MacBook 7,1 and iMac 11,2 validation remain open.
+
+## Idea, not started: a real HTML/CSS engine for the Browser window
+
+Candidates considered 2026-12-28 (licences from memory, verify before use): NetSurf's parsing
+libraries (libhubbub, libcss, libdom, libparserutils; believed MIT, small C, fixed-point) under the
+existing Browser window. Not chosen: GNOME Web/Epiphany (GPL-3.0-or-later, needs WebKitGTK, GTK4 and
+glibc), Ladybird (C++23, needs threads, sockets, TLS, floating point), Servo (Rust, GPU path), the
+NetSurf browser itself (GPL-2.0). Prerequisites: a fuller libc, a sockets API and HTTPS/TLS (M12).

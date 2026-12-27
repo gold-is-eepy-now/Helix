@@ -49,6 +49,7 @@
 #include "virtio.h"
 #include "virtio_blk.h"
 #include "device.h"
+#include "ioport.h"
 #include "irq.h"
 #include "uhandle.h"
 #include "acpi.h"
@@ -2152,6 +2153,53 @@ static void cmd_devtest(int argc, char **argv) {
     kprintf("devtest: %s\n", ok ? "PASS" : "FAIL");
 }
 
+/* iotest
+ * I/O-port capabilities (docs/39-port-io.md): grants /bin/iotest the CMOS index and data ports
+ * (0x70-0x71), once read-write and once read-only, and refuses a range over the PIC. The kernel
+ * reads the RTC year and month itself first, so the ring-3 reads can be compared with them. */
+static int64_t iotest_run(object_t *ports, uint32_t rights, const char *mode, const char *a1, const char *a2) {
+    handle_table_t *kt = grant_table();
+    handle_t h = handle_create(kt, ports, OBJECT_RIGHT_ALL);
+    if (h == 0) { kprintf("iotest: could not create the kernel-side handle\n"); return -1; }
+    const char *argv[5] = { "/bin/iotest", mode, a1, a2, NULL };
+    int argc = a2 != NULL ? 4 : (a1 != NULL ? 3 : 2);
+    int64_t pid = usermode_spawn_async_from("/bin/iotest", argc, argv, kt, &h, &rights, 1);
+    int64_t status = -1;
+    if (pid > 0) status = usermode_wait((uint32_t)pid);
+    handle_close(kt, h);
+    return status;
+}
+
+static void cmd_iotest(int argc, char **argv) {
+    (void)argc; (void)argv;
+    bool ok = true;
+    outb(0x70, 9);
+    uint8_t year = inb(0x71);
+    outb(0x70, 8);
+    uint8_t month = inb(0x71);
+    char ys[21], ms[21];
+    devtest_dec(ys, year);
+    devtest_dec(ms, month);
+
+    object_t *r = ioport_object_create(0x70, 2);
+    int64_t st = r != NULL ? iotest_run(r, OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE, "rw", ys, ms) : -1;
+    kprintf("iotest: rw run %s (exit %lld)\n", st == 0 ? "PASS" : "FAIL", (long long)st);
+    ok = ok && st == 0;
+    st = r != NULL ? iotest_run(r, OBJECT_RIGHT_READ, "ro", NULL, NULL) : -1;
+    kprintf("iotest: ro run %s (exit %lld)\n", st == 0 ? "PASS" : "FAIL", (long long)st);
+    ok = ok && st == 0;
+    if (r != NULL) object_release(r);
+
+    /* The kernel keeps some ports for itself, whoever asks. */
+    bool refused = ioport_object_create(0x20, 2) == NULL && ioport_object_create(0x1F, 4) == NULL &&
+                   ioport_object_create(0x40, 4) == NULL && ioport_object_create(0xCF8, 8) == NULL &&
+                   ioport_object_create(0xFFFF, 2) == NULL && ioport_object_create(0x70, 0) == NULL;
+    kprintf("iotest: ranges over the PIC, PIT, PCI configuration, past 0xFFFF or empty are refused: %s\n",
+            refused ? "ok" : "FAILED");
+    ok = ok && refused;
+    kprintf("iotest: %s\n", ok ? "PASS" : "FAIL");
+}
+
 /* rdrv
  * Run the virtio-blk driver in ring 3 (docs/30-ring3-driver.md) against the SECOND virtio-blk disk,
  * the one the kernel driver does not open. The kernel only finds the device, turns on its PCI
@@ -3881,6 +3929,7 @@ const command_t helix_commands[] = {
     {"rdrv", "run the virtio-blk driver in ring 3 on the second virtio disk", cmd_rdrv},
     {"input", "list input devices; `input selftest` checks the input subsystem", cmd_input},
     {"shm", "show pages held by shared-memory regions: shm [label]", cmd_shm},
+    {"iotest", "give a ring-3 process I/O-port capabilities and check its rights", cmd_iotest},
     {"devtest", "give a ring-3 process device-region capabilities and check its rights", cmd_devtest},
     {"fat", "read a FAT32 volume on a block device: info, ls, cat, sum", cmd_fat},
     {"tcplisten", "accept one TCP connection on a port, answer one line, close", cmd_tcplisten},

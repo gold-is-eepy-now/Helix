@@ -31,6 +31,7 @@
 #include "time.h"
 #include "channel.h"
 #include "device.h"
+#include "ioport.h"
 #include "irq.h"
 #include "uhandle.h"
 #include "usermode.h"
@@ -86,6 +87,8 @@ static uint64_t handle_open(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, 
 static uint64_t handle_pledge(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_irq_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_irq_ack(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_ioport_in(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_ioport_out(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_fd_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_lseek(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 
@@ -117,6 +120,8 @@ void syscall_init(void) {
     syscall_table[SYSCALL_PLEDGE]       = handle_pledge;
     syscall_table[SYSCALL_IRQ_WAIT]     = handle_irq_wait;
     syscall_table[SYSCALL_IRQ_ACK]      = handle_irq_ack;
+    syscall_table[SYSCALL_IOPORT_IN]    = handle_ioport_in;
+    syscall_table[SYSCALL_IOPORT_OUT]   = handle_ioport_out;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -700,6 +705,31 @@ static uint64_t handle_irq_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
     uint32_t n = irq_object_wait(obj, ms);
     object_release(obj);
     return n;
+}
+
+/* SYS_IOPORT_IN(handle, offset, size): read 1, 2 or 4 bytes from port base+offset of an I/O-port
+ * range. Needs READ. The offset and size are checked against the range in the kernel, so the
+ * holder can reach nothing outside it. Returns the value, or UINT64_MAX on any error. */
+static uint64_t handle_ioport_in(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a4; (void)a5; (void)a6; (void)a7;
+    if (!usermode_is_active() || a1 > UINT32_MAX || a2 > UINT32_MAX || a3 > UINT32_MAX) return UINT64_MAX;
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a1, OBJECT_RIGHT_READ, OBJECT_TYPE_IOPORT);
+    if (obj == NULL) return UINT64_MAX;
+    uint32_t v = 0;
+    bool ok = ioport_object_in(obj, (uint32_t)a2, (uint32_t)a3, &v);
+    object_release(obj);
+    return ok ? (uint64_t)v : UINT64_MAX;
+}
+
+/* SYS_IOPORT_OUT(handle, offset, size, value): write 1, 2 or 4 bytes. Needs WRITE. */
+static uint64_t handle_ioport_out(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a5; (void)a6; (void)a7;
+    if (!usermode_is_active() || a1 > UINT32_MAX || a2 > UINT32_MAX || a3 > UINT32_MAX) return UINT64_MAX;
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a1, OBJECT_RIGHT_WRITE, OBJECT_TYPE_IOPORT);
+    if (obj == NULL) return UINT64_MAX;
+    bool ok = ioport_object_out(obj, (uint32_t)a2, (uint32_t)a3, (uint32_t)a4);
+    object_release(obj);
+    return ok ? 0 : UINT64_MAX;
 }
 
 /* SYS_IRQ_ACK(handle): the driver has serviced the device; let the line fire again. Needs WRITE. */
