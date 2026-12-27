@@ -139,11 +139,15 @@ handler, and it assumes the owner keeps running; a thread that vanished while ho
 the network.
 
 `netstress` (in the suite, needs the QEMU user network): two threads ping the gateway 60 times each,
-one polls the receive ring, and one takes the lock for 60 ms so the others must queue. Build with
+one polls the receive ring, one takes the lock for 60 ms so the others must queue, one makes TCP
+connects to a closed port (each must fail) and one does DNS lookups of a missing name (each must come
+back "not found"). Build with
 `-DNET_RACE_PROBE` (via `KERNEL_EXTRA_CFLAGS`) and the e1000 transmit path holds a half-built
 descriptor open across a timer tick: with the lock all 12 pings in that run were answered, with the
-lock disabled 4 of 12 were lost. Default build: 120 of 120 answered. ICMP only; TCP and UDP paths take the
-same lock but have no concurrent test of their own. QEMU/TCG only.
+lock disabled one run lost 4 of 12 and a later one answered none (it varies run to run) and the UDP lookups failed too (the TCP failure-path check did not
+catch anything without the lock). Default build: 120 of 120 answered. The TCP and UDP checks only
+cover failure paths (no server for a success path), so they are weaker than the ping check. QEMU/TCG
+only.
 
 ### Ring-3 preemption (0.5.117)
 

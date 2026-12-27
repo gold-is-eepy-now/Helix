@@ -1122,7 +1122,9 @@ def main():
 
         # --- the network stack under concurrency: pingers, a poller and a lock holder at once ---
         ser.send("netstress\n")
-        for label in ["all four threads finish",
+        for label in ["all six threads finish",
+                      "connects to a closed port all fail (no table mix-up)",
+                      "lookups of a missing name all come back not found",
                       "every ping got its reply",
                       "the pingers had to wait for the lock holder (the lock was contended)"]:
             check("netstress: " + label, label + ": ok", 120)

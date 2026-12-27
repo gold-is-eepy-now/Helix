@@ -755,9 +755,10 @@ static void cmd_ext4stress(int argc, char **argv) {
     console_write(ok ? "ext4stress: PASS\n" : "ext4stress: FAIL\n");
 }
 
-/* netstress: four threads use the network at the same time. Two send ICMP echoes to the gateway
- * (each with its own sequence number), one polls the receive ring and one holds the lock for 60 ms
- * so the others must queue behind it. Without net_lock() they
+/* netstress: six threads use the network at the same time. Two send ICMP echoes to the gateway
+ * (each with its own sequence number), one polls the receive ring, one holds the lock for 60 ms
+ * so the others must queue behind it, one tries TCP connects to a closed port and one does DNS
+ * lookups of a missing name (UDP). Without net_lock() they
  * share g_tx_tail and the transmit buffers, and g_rx_next, so frames are lost or sent twice and
  * pings time out. Needs the QEMU user network (gateway 10.0.2.2) like `ping`. With
  * -DNET_RACE_PROBE the transmit path is held open for a while so the race shows every run. */
@@ -794,9 +795,37 @@ static void ns_holder(void) {
     thread_finish_current();
 }
 
+/* TCP and UDP from two more threads: connect to a closed port (the host answers with a reset, so each
+ * attempt must fail cleanly, quickly) and look up a name that does not exist (a UDP exchange with
+ * QEMU's resolver, which must come back "not found"). Only the failure paths: there is no server for
+ * the success path in this test. A table corrupted by two threads would show as a wrong result here
+ * or a hang. */
+static volatile uint32_t g_ns_tcp_wrong, g_ns_udp_wrong;
+
+static void ns_tcp_thread(void) {
+    while (!g_ns_go) thread_yield();
+    static const uint8_t gw[4] = { 10, 0, 2, 2 };
+    for (uint32_t i = 0; i < 6; i++) {
+        int c = net_tcp_connect(gw, 9, 3000);
+        if (c >= 0) { net_tcp_close(c); g_ns_tcp_wrong++; }
+    }
+    g_ns_done++;
+    thread_finish_current();
+}
+
+static void ns_udp_thread(void) {
+    while (!g_ns_go) thread_yield();
+    for (uint32_t i = 0; i < 4; i++) {
+        uint8_t ip[4];
+        if (net_dns_resolve("nonexistent.invalid", ip, 3000) != NET_DNS_NOTFOUND) g_ns_udp_wrong++;
+    }
+    g_ns_done++;
+    thread_finish_current();
+}
+
 static void ns_poller(void) {
     while (!g_ns_go) thread_yield();
-    while (g_ns_done < 3) {
+    while (g_ns_done < 5) {
         net_poll();
         thread_yield();
     }
@@ -816,17 +845,22 @@ static void cmd_netstress(int argc, char **argv) {
     g_ns_done = g_ns_bad = g_ns_ok = g_ns_id = 0;
     g_ns_go = false;
     ok &= ipctest_check(thread_create(ns_holder) != NULL, "lock holder created");
+    g_ns_tcp_wrong = g_ns_udp_wrong = 0;
+    ok &= ipctest_check(thread_create(ns_tcp_thread) != NULL, "TCP thread created");
+    ok &= ipctest_check(thread_create(ns_udp_thread) != NULL, "UDP thread created");
     ok &= ipctest_check(thread_create(ns_pinger) != NULL, "pinger 1 created");
     ok &= ipctest_check(thread_create(ns_pinger) != NULL, "pinger 2 created");
     ok &= ipctest_check(thread_create(ns_poller) != NULL, "poller created");
     uint32_t contended_before = net_lock_contended();
     g_ns_go = true;
     uint64_t deadline = thread_deadline_after_ms(120000);
-    while (g_ns_done < 4 && thread_now() < deadline) thread_yield();
+    while (g_ns_done < 6 && thread_now() < deadline) thread_yield();
     uint32_t contended = net_lock_contended() - contended_before;
     kprintf("  pings ok %u, failed %u, lock waits %u\n", (unsigned)g_ns_ok, (unsigned)g_ns_bad,
             (unsigned)contended);
-    ok &= ipctest_check(g_ns_done == 4, "all four threads finish");
+    ok &= ipctest_check(g_ns_done == 6, "all six threads finish");
+    ok &= ipctest_check(g_ns_tcp_wrong == 0, "connects to a closed port all fail (no table mix-up)");
+    ok &= ipctest_check(g_ns_udp_wrong == 0, "lookups of a missing name all come back not found");
     ok &= ipctest_check(g_ns_ok == 2u * NS_ROUNDS && g_ns_bad == 0, "every ping got its reply");
     ok &= ipctest_check(contended > 0, "the pingers had to wait for the lock holder (the lock was contended)");
     console_write(ok ? "netstress: PASS\n" : "netstress: FAIL\n");
@@ -3795,7 +3829,7 @@ const command_t helix_commands[] = {
     {"authtest", "per-process authority mask: calls refused after pledge, no widening, children inherit", cmd_authtest},
     {"preempttest", "ring-3 processes are preempted: a spinning process cannot starve a sleeper", cmd_preempttest},
     {"guardtest", "thread stacks have an unmapped guard page below them", cmd_guardtest},
-    {"netstress", "network stress test: concurrent pings and polling from preempted threads", cmd_netstress},
+    {"netstress", "network stress test: concurrent ping, TCP, UDP and polling from preempted threads", cmd_netstress},
     {"ext4stress", "ext4 stress test: concurrent create/write/read/unlink with preempting threads", cmd_ext4stress},
     {"zombietest", "unwaited finished processes are reclaimed so spawn never sticks at the limit", cmd_zombietest},
     {"faulttest", "ring-3 processes that crash are contained (page fault, #UD, #GP, #DE, stack)", cmd_faulttest},
