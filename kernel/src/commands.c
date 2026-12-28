@@ -2205,16 +2205,81 @@ static void cmd_iotest(int argc, char **argv) {
  * the one the kernel driver does not open. The kernel only finds the device, turns on its PCI
  * decoding and bus mastering, and grants two capabilities: the register BAR and a 4-page DMA
  * buffer. Everything else (reset, feature handshake, queue setup, requests) is done by /bin/vblkdrv. */
+/* In service mode (`rsvc`) the driver also gets a channel handle and answers block requests from
+ * the kernel shell instead of running its self-test. */
+static void rdrv_run(bool serve);
+
 static void cmd_rdrv(int argc, char **argv) {
     (void)argc; (void)argv;
+    rdrv_run(false);
+}
+
+/* The kernel side of the block-service protocol (see vblkdrv.c): one 64-bit word per message. */
+static bool rsvc_request(channel_t *ch, uint64_t op, uint64_t lba, uint64_t *status) {
+    return channel_send_timeout(ch, (op << 60) | lba, 5000) && channel_recv_timeout(ch, status, 5000);
+}
+
+static bool rsvc_client(channel_t *ch) {
+    bool ok = true;
+    uint64_t st = 99, w;
+    uint8_t want[512], got[512];
+    memset(want, 0, sizeof want);
+    memcpy(want, "HELIX-RING3-DRIVER-MARKER-0005", 30);
+    for (int i = 32; i < 512; i++) want[i] = (uint8_t)((i * 5 + 3) % 251);
+
+    bool a = rsvc_request(ch, 1, 5, &st) && st == 0;
+    for (int i = 0; a && i < 64; i++) { a = channel_recv_timeout(ch, &w, 5000); memcpy(got + i * 8, &w, 8); }
+    bool same = a && memcmp(got, want, 512) == 0;
+    kprintf("rsvc: read sector 5 through the service returns the host's marker: %s\n", same ? "ok" : "FAILED");
+    ok = ok && same;
+
+    uint8_t pat[512];
+    for (int i = 0; i < 512; i++) pat[i] = (uint8_t)((i * 13 + 1) % 247);
+    a = rsvc_request(ch, 2, 20, &st) && st == 0;
+    for (int i = 0; a && i < 64; i++) { memcpy(&w, pat + i * 8, 8); a = channel_send_timeout(ch, w, 5000); }
+    a = a && channel_recv_timeout(ch, &st, 5000) && st == 0;
+    kprintf("rsvc: write sector 20 through the service is acknowledged: %s\n", a ? "ok" : "FAILED");
+    ok = ok && a;
+
+    a = rsvc_request(ch, 1, 20, &st) && st == 0;
+    for (int i = 0; a && i < 64; i++) { a = channel_recv_timeout(ch, &w, 5000); memcpy(got + i * 8, &w, 8); }
+    same = a && memcmp(got, pat, 512) == 0;
+    kprintf("rsvc: sector 20 reads back what was written: %s\n", same ? "ok" : "FAILED");
+    ok = ok && same;
+
+    a = rsvc_request(ch, 1, 5000000, &st) && st == 1;
+    kprintf("rsvc: a read past the end of the disk is refused by the service: %s\n", a ? "ok" : "FAILED");
+    ok = ok && a;
+    a = rsvc_request(ch, 7, 5, &st) && st == 1;
+    kprintf("rsvc: an unknown operation is refused: %s\n", a ? "ok" : "FAILED");
+    ok = ok && a;
+
+    a = rsvc_request(ch, 1, 5, &st) && st == 0;
+    for (int i = 0; a && i < 64; i++) { a = channel_recv_timeout(ch, &w, 5000); memcpy(got + i * 8, &w, 8); }
+    same = a && memcmp(got, want, 512) == 0;
+    kprintf("rsvc: the service still works after the refusals: %s\n", same ? "ok" : "FAILED");
+    ok = ok && same;
+
+    a = rsvc_request(ch, 3, 0, &st) && st == 0;
+    kprintf("rsvc: the quit request is acknowledged: %s\n", a ? "ok" : "FAILED");
+    return ok && a;
+}
+
+static void cmd_rsvc(int argc, char **argv) {
+    (void)argc; (void)argv;
+    rdrv_run(true);
+}
+
+static void rdrv_run(bool serve) {
+    const char *tag = serve ? "rsvc" : "rdrv";
     virtio_layout_t lay;
     if (!virtio_probe_layout(0x1042u, 1, &lay)) {
-        kprintf("rdrv: no second virtio-blk device (QEMU: add another -device virtio-blk-pci,disable-legacy=on)\n");
+        kprintf("%s: no second virtio-blk device (QEMU: add another -device virtio-blk-pci,disable-legacy=on)\n", tag);
         return;
     }
     uint32_t pages = (lay.span + 4095u) / 4096u;
     uintptr_t dma = pmm_alloc_frames(4);
-    if (dma == 0) { kprintf("rdrv: no contiguous memory\n"); return; }
+    if (dma == 0) { kprintf("%s: no contiguous memory\n", tag); return; }
     memset(vmm_phys_to_virt(dma), 0, 4 * 4096);
     object_t *bar = device_region_create(lay.bar_phys, (uint64_t)pages * 4096u, true);
     object_t *buf = device_region_create(dma, 4 * 4096, false);
@@ -2227,10 +2292,19 @@ static void cmd_rdrv(int argc, char **argv) {
     object_t *irq = NULL;
     if (lay.isr_off != 0 && lay.irq_line >= 1 && lay.irq_line <= 15) irq = irq_object_create(lay.irq_line);
     if (irq != NULL) hs[2] = handle_create(kt, irq, OBJECT_RIGHT_ALL);
-    kprintf("rdrv: PCI interrupt line %u, interrupt capability %s\n", (unsigned)lay.irq_line,
+    kprintf("%s: PCI interrupt line %u, interrupt capability %s\n", tag, (unsigned)lay.irq_line,
             hs[2] != 0 ? "granted" : "not granted (polling)");
     int64_t st = -1;
-    if (hs[0] != 0 && hs[1] != 0) {
+    object_t *chobj = NULL;
+    handle_t chh = 0;
+    if (serve) {
+        chobj = object_create(OBJECT_TYPE_CHANNEL, sizeof(channel_t), NULL);
+        if (chobj != NULL) chh = handle_create(kt, chobj, OBJECT_RIGHT_ALL);
+        if (hs[2] == 0 || chh == 0) {
+            kprintf("rsvc: needs an interrupt capability and a channel\n");
+        }
+    }
+    if (hs[0] != 0 && hs[1] != 0 && (!serve || (hs[2] != 0 && chh != 0))) {
         char a1[21], a2[21], a3[21], a4[21], a5[21], a6[21];
         devtest_dec(a1, lay.common_off);
         devtest_dec(a2, lay.notify_off);
@@ -2238,15 +2312,26 @@ static void cmd_rdrv(int argc, char **argv) {
         devtest_dec(a4, lay.device_off);
         devtest_dec(a5, pages);
         devtest_dec(a6, lay.isr_off);
-        const char *av[8] = { "/bin/vblkdrv", a1, a2, a3, a4, a5, hs[2] != 0 ? a6 : NULL, NULL };
-        uint32_t rights[3] = { OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
+        const char *av[9] = { "/bin/vblkdrv", a1, a2, a3, a4, a5, hs[2] != 0 ? a6 : NULL, serve ? "3" : NULL, NULL };
+        handle_t grant[4] = { hs[0], hs[1], hs[2], chh };
+        uint32_t rights[4] = { OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
                                OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_INSPECT,
+                               OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
                                OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE };
-        int64_t pid = usermode_spawn_async_from("/bin/vblkdrv", hs[2] != 0 ? 7 : 6, av, kt, hs, rights,
-                                                hs[2] != 0 ? 3 : 2);
+        int argn = serve ? 8 : (hs[2] != 0 ? 7 : 6);
+        int nh = serve ? 4 : (hs[2] != 0 ? 3 : 2);
+        int64_t pid = usermode_spawn_async_from("/bin/vblkdrv", argn, av, kt, grant, rights, nh);
+        bool client_ok = true;
+        if (pid > 0 && serve) {
+            client_ok = rsvc_client((channel_t *)object_payload(chobj));
+            kprintf("rsvc: the client side %s\n", client_ok ? "PASS" : "FAIL");
+        }
         if (pid > 0) st = usermode_wait((uint32_t)pid);
+        if (!client_ok) st = st == 0 ? 1 : st;
     }
     for (int i = 0; i < 3; i++) if (hs[i] != 0) handle_close(kt, hs[i]);
+    if (chh != 0) handle_close(kt, chh);
+    if (chobj != NULL) object_release(chobj);
     if (bar != NULL) object_release(bar);
     if (buf != NULL) object_release(buf);
     if (irq != NULL) object_release(irq);
@@ -2254,7 +2339,7 @@ static void cmd_rdrv(int argc, char **argv) {
      * buffer and the frames can go back. After a failure the device may still be using them, so
      * they are deliberately leaked rather than handed to someone else. */
     if (st == 0) pmm_free_frames(dma, 4);
-    kprintf("rdrv: ring-3 driver %s (exit %lld)\n", st == 0 ? "PASS" : "FAIL", (long long)st);
+    kprintf("%s: ring-3 driver %s (exit %lld)\n", tag, st == 0 ? "PASS" : "FAIL", (long long)st);
 }
 
 /* vblk | vblk selftest
@@ -3929,6 +4014,7 @@ const command_t helix_commands[] = {
     {"rdrv", "run the virtio-blk driver in ring 3 on the second virtio disk", cmd_rdrv},
     {"input", "list input devices; `input selftest` checks the input subsystem", cmd_input},
     {"shm", "show pages held by shared-memory regions: shm [label]", cmd_shm},
+    {"rsvc", "run the ring-3 virtio-blk driver as a block service the kernel shell uses over a channel", cmd_rsvc},
     {"iotest", "give a ring-3 process I/O-port capabilities and check its rights", cmd_iotest},
     {"devtest", "give a ring-3 process device-region capabilities and check its rights", cmd_devtest},
     {"fat", "read a FAT32 volume on a block device: info, ls, cat, sum", cmd_fat},

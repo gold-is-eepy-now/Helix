@@ -122,6 +122,59 @@ static int request(uint32_t type, uint64_t sector, uint8_t *data)
     return req[1024];
 }
 
+/* Stop the device before this process, and its DMA buffer, go away. */
+static void reset_device(void)
+{
+    w8(C_DEVICE_STATUS, 0);
+    for (int i = 0; r8(C_DEVICE_STATUS) != 0 && i < 100000; i++) __asm__ volatile("pause");
+    check(r8(C_DEVICE_STATUS) == 0, "reset the device before exiting");
+}
+
+/* Service mode: after the handshake, answer block requests from the channel handle `ch` instead of
+ * running the self-test. The protocol is the one /bin/blksvc speaks (a channel carries one 64-bit
+ * word, so a sector is 64 words):
+ *   client -> request word: op << 60 | lba      op 1 = read, 2 = write, 3 = quit
+ *   service -> status word: 0 accepted, 1 refused (bad op or lba past the end of the disk)
+ *   read : service then sends 64 words;  write: client sends 64 words, service replies 0 when stored
+ * The difference from blksvc is that the sectors live on the real device, reached through the
+ * capabilities this process holds. A device error after acceptance is reported as status 2 where
+ * blksvc would send the data. */
+static int serve(handle_t ch, uint64_t capacity)
+{
+    uint8_t sector[512];
+    uint32_t served = 0;
+    for (;;) {
+        uint64_t req = 0;
+        if (helix_channel_recv(ch, &req, 5000) != 0) { check(0, "the client went away"); break; }
+        uint64_t op = req >> 60, lba = req & 0xFFFFFFFFu;
+        if (op == 3) { helix_channel_send(ch, 0, 3000); break; }
+        if ((op != 1 && op != 2) || lba >= capacity) {
+            if (helix_channel_send(ch, 1, 3000) != 0) break;
+            continue;
+        }
+        if (op == 1) {
+            int st = request(T_IN, lba, sector);
+            if (helix_channel_send(ch, st == 0 ? 0 : 2, 3000) != 0 || st != 0) { if (st != 0) continue; break; }
+            uint64_t w;
+            int bad = 0;
+            for (int i = 0; i < 64 && !bad; i++) { memcpy(&w, sector + i * 8, 8); bad = helix_channel_send(ch, w, 3000) != 0; }
+            if (bad) break;
+        } else {
+            if (helix_channel_send(ch, 0, 3000) != 0) break;
+            uint64_t w;
+            int bad = 0;
+            for (int i = 0; i < 64 && !bad; i++) { bad = helix_channel_recv(ch, &w, 3000) != 0; memcpy(sector + i * 8, &w, 8); }
+            if (bad) break;
+            if (helix_channel_send(ch, request(T_OUT, lba, sector) == 0 ? 0 : 2, 3000) != 0) break;
+        }
+        served++;
+    }
+    printf("  vblkdrv served %u requests\n", (unsigned)served);
+    reset_device();
+    printf("vblkdrv: %s\n", g_failed ? "FAIL" : "PASS");
+    return g_failed;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 6) { printf("vblkdrv: usage error\n"); return 2; }
@@ -189,6 +242,8 @@ int main(int argc, char **argv)
     printf("  vblkdrv capacity is %llu sectors\n", (unsigned long long)capacity);
     check(capacity == 2048, "the device reports 2048 sectors (the 1 MiB disk the harness made)");
 
+    if (argc >= 8) return serve(HELIX_INHERITED_HANDLE + (handle_t)strtoul(argv[7], NULL, 0), capacity);
+
     uint8_t buf[512], want[512];
     check(request(T_IN, 5, buf) == 0, "read sector 5");
     memset(want, 0, sizeof want);
@@ -213,10 +268,7 @@ int main(int argc, char **argv)
         printf("  vblkdrv: no interrupt capability, polled\n");
     }
 
-    /* Stop the device before this process, and its DMA buffer, go away. */
-    w8(C_DEVICE_STATUS, 0);
-    for (int i = 0; r8(C_DEVICE_STATUS) != 0 && i < 100000; i++) __asm__ volatile("pause");
-    check(r8(C_DEVICE_STATUS) == 0, "reset the device before exiting");
+    reset_device();
 
     printf("vblkdrv: %s\n", g_failed ? "FAIL" : "PASS");
     return g_failed;

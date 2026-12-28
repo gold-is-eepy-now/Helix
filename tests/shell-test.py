@@ -987,6 +987,16 @@ def main():
             check("rdrv: reset the device before exiting", "vblkdrv reset the device before exiting: ok", timeout=90)
             check("rdrv: the driver reaches its passing result", "vblkdrv: PASS", timeout=90)
             check("rdrv: the kernel reports the driver passed", "rdrv: ring-3 driver PASS", timeout=90)
+            ser.send("rsvc\n")
+            check("rsvc: read sector 5 through the service returns the host's marker", "rsvc: read sector 5 through the service returns the host's marker: ok", timeout=120)
+            check('rsvc: write sector 20 through the service is acknowledged', 'rsvc: write sector 20 through the service is acknowledged: ok', timeout=120)
+            check('rsvc: sector 20 reads back what was written (through the service)', 'rsvc: sector 20 reads back what was written: ok', timeout=120)
+            check('rsvc: a read past the end of the disk is refused by the service', 'rsvc: a read past the end of the disk is refused by the service: ok', timeout=120)
+            check('rsvc: an unknown operation is refused', 'rsvc: an unknown operation is refused: ok', timeout=120)
+            check('rsvc: the service still works after the refusals', 'rsvc: the service still works after the refusals: ok', timeout=120)
+            check('rsvc: the quit request is acknowledged', 'rsvc: the quit request is acknowledged: ok', timeout=120)
+            check('rsvc: the driver process exits cleanly after quit', 'vblkdrv reset the device before exiting: ok', timeout=120)
+            check('rsvc: the kernel reports the service run passed', 'rsvc: ring-3 driver PASS', timeout=120)
             ser.send("vblk selftest\n")
             check("vblk reads across a chunk boundary", "vblk: read 8 sectors across a chunk boundary: ok", timeout=60)
             check("vblk writes in both ways", "vblk: write 8 sectors (a 5-sector call and 3 single sectors): ok", timeout=60)
@@ -1314,6 +1324,10 @@ def main():
             want9 = bytes((i * 11 + 7) % 253 for i in range(512))
             check_true("host: sector 9 of the ring-3 driver's disk holds the pattern it wrote",
                        disk[9 * 512:10 * 512] == want9)
+            want20 = bytes((i * 13 + 1) % 247 for i in range(512))
+            check_true("host: sector 20 holds the pattern the block service wrote, its neighbours are untouched",
+                       disk[20 * 512:21 * 512] == want20 and disk[19 * 512:20 * 512] == bytes(512) and
+                       disk[21 * 512:22 * 512] == bytes(512))
             check_true("host: the sectors next to it are untouched",
                        disk[8 * 512:9 * 512] == bytes(512) and disk[10 * 512:11 * 512] == bytes(512))
             check_true("host: the marker sector it only read is unchanged",
