@@ -89,6 +89,8 @@ static uint64_t handle_irq_wait(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
 static uint64_t handle_irq_ack(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_ioport_in(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_ioport_out(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_channel_send_handle(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_channel_recv_handle(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_fd_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_lseek(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 
@@ -122,6 +124,8 @@ void syscall_init(void) {
     syscall_table[SYSCALL_IRQ_ACK]      = handle_irq_ack;
     syscall_table[SYSCALL_IOPORT_IN]    = handle_ioport_in;
     syscall_table[SYSCALL_IOPORT_OUT]   = handle_ioport_out;
+    syscall_table[SYSCALL_CHANNEL_SEND_HANDLE] = handle_channel_send_handle;
+    syscall_table[SYSCALL_CHANNEL_RECV_HANDLE] = handle_channel_recv_handle;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -314,6 +318,59 @@ static uint64_t handle_channel_recv(uint64_t a1, uint64_t a2, uint64_t a3, uint6
     object_release(obj);
     if (!ok) return UINT64_MAX;
     if (!usermem_copy_out(a2, &value, sizeof(value))) return UINT64_MAX;
+    return 0;
+}
+
+/* SYS_CHANNEL_SEND_HANDLE(chan, word, timeout_ms, handle, rights): like SYS_CHANNEL_SEND, and the
+ * message also carries a capability. Needs WRITE on the channel and DUPLICATE on `handle`;
+ * `rights` must be a non-empty subset of the rights the handle holds, so a capability can be passed
+ * on but never widened. The caller keeps its own handle. If the receiver uses the plain receive
+ * call, the capability is dropped. */
+static uint64_t handle_channel_send_handle(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a6; (void)a7;
+    bool forever = false;
+    uint32_t ms = 0;
+    if (!channel_timeout_arg(a3, &forever, &ms)) return UINT64_MAX;
+    if (a4 > UINT32_MAX || a5 == 0 || (a5 & ~(uint64_t)OBJECT_RIGHT_ALL) != 0) return UINT64_MAX;
+    handle_info_t info;
+    if (!handle_inspect(uhandle_table(), (handle_t)a4, &info)) return UINT64_MAX;
+    if ((info.rights & OBJECT_RIGHT_DUPLICATE) == 0 || ((uint32_t)a5 & ~info.rights) != 0) return UINT64_MAX;
+    object_t *payload = handle_get(uhandle_table(), (handle_t)a4, OBJECT_RIGHT_DUPLICATE, OBJECT_TYPE_NONE);
+    if (payload == NULL) return UINT64_MAX;
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a1, OBJECT_RIGHT_WRITE, OBJECT_TYPE_CHANNEL);
+    if (obj == NULL) { object_release(payload); return UINT64_MAX; }
+    bool ok = channel_send_object_timeout((channel_t *)object_payload(obj), a2, payload, (uint32_t)a5,
+                                          forever ? CHANNEL_WAIT_FOREVER : ms);
+    object_release(obj);
+    object_release(payload);     /* the receiver, if any, took its own reference */
+    return ok ? 0 : UINT64_MAX;
+}
+
+/* SYS_CHANNEL_RECV_HANDLE(chan, &word, timeout_ms, &handle): receive a word and, if the sender
+ * attached one, a new handle with the rights the sender chose (0 if there was none). Needs READ.
+ * If this process's handle table is full the message is lost and the call fails. */
+static uint64_t handle_channel_recv_handle(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a5; (void)a6; (void)a7;
+    bool forever = false;
+    uint32_t ms = 0;
+    if (!channel_timeout_arg(a3, &forever, &ms)) return UINT64_MAX;
+    if (!usermem_valid(a2, sizeof(uint64_t), true) || !usermem_valid(a4, sizeof(uint32_t), true)) return UINT64_MAX;
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a1, OBJECT_RIGHT_READ, OBJECT_TYPE_CHANNEL);
+    if (obj == NULL) return UINT64_MAX;
+    uint64_t value = 0;
+    object_t *got = NULL;
+    uint32_t rights = 0;
+    bool ok = channel_recv_object_timeout((channel_t *)object_payload(obj), &value, &got, &rights,
+                                          forever ? CHANNEL_WAIT_FOREVER : ms);
+    object_release(obj);
+    if (!ok) return UINT64_MAX;
+    uint32_t h = 0;
+    if (got != NULL) {
+        h = handle_create(uhandle_table(), got, rights);
+        object_release(got);     /* the table holds its own reference now */
+        if (h == 0) return UINT64_MAX;
+    }
+    if (!usermem_copy_out(a2, &value, sizeof(value)) || !usermem_copy_out(a4, &h, sizeof(h))) return UINT64_MAX;
     return 0;
 }
 

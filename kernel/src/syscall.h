@@ -75,6 +75,8 @@ enum {
     SYSCALL_IRQ_ACK,          /* irq_ack(handle) -> 0 or -1: unmask the line again; needs WRITE; docs/38 */
     SYSCALL_IOPORT_IN,        /* ioport_in(handle, offset, size) -> value, or UINT64_MAX on error; needs READ; docs/39 */
     SYSCALL_IOPORT_OUT,       /* ioport_out(handle, offset, size, value) -> 0 or -1; needs WRITE; docs/39 */
+    SYSCALL_CHANNEL_SEND_HANDLE, /* channel_send_handle(chan, word, timeout_ms, handle, rights) -> 0 or -1; docs/41 */
+    SYSCALL_CHANNEL_RECV_HANDLE, /* channel_recv_handle(chan, &word, timeout_ms, &handle) -> 0 or -1; docs/41 */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */

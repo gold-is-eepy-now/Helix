@@ -101,6 +101,8 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_IRQ_ACK            49   /* irq_ack(handle) -> 0 or -1: unmask the line; needs WRITE */
 #define SYS_IOPORT_IN          50   /* ioport_in(handle, offset, size) -> value or UINT64_MAX; needs READ */
 #define SYS_IOPORT_OUT         51   /* ioport_out(handle, offset, size, value) -> 0 or -1; needs WRITE */
+#define SYS_CHANNEL_SEND_HANDLE 52  /* channel_send_handle(chan, word, timeout_ms, handle, rights) -> 0 or -1 */
+#define SYS_CHANNEL_RECV_HANDLE 53  /* channel_recv_handle(chan, &word, timeout_ms, &handle) -> 0 or -1 */
 #define SYS_SHM_CREATE         46   /* shm_create(pages) -> handle, or -1 */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
@@ -216,6 +218,26 @@ static inline int64_t helix_ioport_in(uint32_t handle, uint32_t offset, uint32_t
 static inline int helix_ioport_out(uint32_t handle, uint32_t offset, uint32_t size, uint32_t value)
 {
     return helix_syscall(SYS_IOPORT_OUT, handle, offset, size, value, 0, 0, 0) == UINT64_MAX ? -1 : 0;
+}
+/* Send a word and a capability. The handle must hold DUPLICATE and `rights` must be a non-empty
+ * subset of what it holds; the receiver's new handle has exactly `rights`. The sender keeps its own
+ * handle. A receiver that uses plain helix_channel_recv gets the word and the capability is dropped.
+ * (docs/41-handle-transfer.md) */
+static inline int helix_channel_send_handle(uint32_t chan, uint64_t word, uint32_t timeout_ms,
+                                            uint32_t handle, uint32_t rights)
+{
+    return helix_syscall(SYS_CHANNEL_SEND_HANDLE, chan, word, timeout_ms, handle, rights, 0, 0) == UINT64_MAX ? -1 : 0;
+}
+/* Receive a word and, if the message carried one, a new handle (0 if it carried none). If the
+ * handle table is full the message is lost and the call fails. */
+static inline int helix_channel_recv_handle(uint32_t chan, uint64_t *word, uint32_t timeout_ms, uint32_t *handle)
+{
+    uint64_t r = helix_syscall(SYS_CHANNEL_RECV_HANDLE, chan, (uint64_t)(uintptr_t)word, timeout_ms,
+                               (uint64_t)(uintptr_t)handle, 0, 0, 0);
+    /* The kernel writes through the two pointers behind the compiler's back (the pointers went in
+     * as plain integers), so tell it that memory changed. */
+    __asm__ volatile("" ::: "memory");
+    return r == UINT64_MAX ? -1 : 0;
 }
 static inline int helix_pledge(uint64_t keep)
 {

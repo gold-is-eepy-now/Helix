@@ -52,7 +52,7 @@ necessary.
 - Only the first spawned holder can wait; no sharing of a line between drivers, and no
   shared-line handling beyond masking.
 - A driver that dies while the line is masked leaves it masked (destroy masks it deliberately).
-- Not a service yet, no crash recovery, no runtime handle transfer (see ROADMAP M10).
+- Not a service yet, no crash recovery, run-time handle transfer arrived later (docs/41).
 - The code is Helix glue written for this change (design idea after seL4 IRQHandler and Zircon
   interrupt objects, which are public; no code copied). It is small, and I found no permissively
   licensed code that fits the capability model.

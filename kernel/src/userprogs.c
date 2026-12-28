@@ -70,6 +70,10 @@ extern const uint8_t user_blob_preempttest_start[];
 extern const uint8_t user_blob_preempttest_end[];
 extern const uint8_t user_blob_iotest_start[];
 extern const uint8_t user_blob_iotest_end[];
+extern const uint8_t user_blob_xfertest_start[];
+extern const uint8_t user_blob_xfertest_end[];
+extern const uint8_t user_blob_xferchild_start[];
+extern const uint8_t user_blob_xferchild_end[];
 extern const uint8_t user_blob_authtest_start[];
 extern const uint8_t user_blob_authtest_end[];
 extern const uint8_t user_blob_anstest_start[];
@@ -110,6 +114,8 @@ static const userprog_t g_progs[] = {
     { "authtest", "/bin/authtest", user_blob_authtest_start, user_blob_authtest_end },
     { "preempttest", "/bin/preempttest", user_blob_preempttest_start, user_blob_preempttest_end },
     { "iotest", "/bin/iotest", user_blob_iotest_start, user_blob_iotest_end },
+    { "xfertest", "/bin/xfertest", user_blob_xfertest_start, user_blob_xfertest_end },
+    { "xferchild", "/bin/xferchild", user_blob_xferchild_start, user_blob_xferchild_end },
     { "anstest", "/bin/anstest", user_blob_anstest_start, user_blob_anstest_end },
 };
 

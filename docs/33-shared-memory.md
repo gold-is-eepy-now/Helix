@@ -32,7 +32,7 @@ counter that is updated in the same function, and did not catch it).
 
 ## Not done
 
-- Handles cannot be sent over a channel at run time; sharing is only at spawn.
+- Sharing at spawn is no longer the only way: since 0.5.125 a handle can be sent over a channel at run time (docs/41-handle-transfer.md).
 - `blksvc` and `vblkdrv` do not use it yet; the next step is a service that moves sectors through it.
 - One-way mapping: no unmap syscall, and a process cannot choose where in the window to map beyond
   the existing 0x20000000 window rules. QEMU/TCG only (no /dev/kvm), not tested on hardware.

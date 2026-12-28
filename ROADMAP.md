@@ -346,6 +346,9 @@ Deferred on purpose, not done:
   - Block service in ring 3 (0.5.124): `vblkdrv` serves sector reads and writes of the
     second virtio disk over a channel, with the kernel shell as client; not a registry,
     no restart ([docs/40-block-service.md](docs/40-block-service.md)).
+  - Run-time handle transfer (0.5.125): `SYS_CHANNEL_SEND_HANDLE` (52) and
+    `SYS_CHANNEL_RECV_HANDLE` (53); rights can only narrow; tested between two ring-3
+    processes ([docs/41-handle-transfer.md](docs/41-handle-transfer.md)).
   - `/bin/vblkdrv` is a one-shot ring-3 virtio-blk test driver. The kernel
     grants register and DMA-region handles; the process negotiates the device,
     submits polled I/O and exits after the test. The host-side disk check
