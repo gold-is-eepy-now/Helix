@@ -2207,6 +2207,7 @@ static void cmd_iotest(int argc, char **argv) {
  * buffer. Everything else (reset, feature handshake, queue setup, requests) is done by /bin/vblkdrv. */
 /* In service mode (`rsvc`) the driver also gets a channel handle and answers block requests from
  * the kernel shell instead of running its self-test. */
+static int64_t rdrv_once(int mode);
 static void rdrv_run(bool serve);
 
 static void cmd_rdrv(int argc, char **argv) {
@@ -2218,6 +2219,8 @@ static void cmd_rdrv(int argc, char **argv) {
 static bool rsvc_request(channel_t *ch, uint64_t op, uint64_t lba, uint64_t *status) {
     return channel_send_timeout(ch, (op << 60) | lba, 5000) && channel_recv_timeout(ch, status, 5000);
 }
+
+static bool g_rsvc_quit_ok;
 
 static bool rsvc_client(channel_t *ch) {
     bool ok = true;
@@ -2261,25 +2264,75 @@ static bool rsvc_client(channel_t *ch) {
     ok = ok && same;
 
     a = rsvc_request(ch, 3, 0, &st) && st == 0;
-    kprintf("rsvc: the quit request is acknowledged: %s\n", a ? "ok" : "FAILED");
+    /* Not printed here: the driver prints its own closing lines right after it acks the quit, and
+     * the two writers could interleave mid-line. rdrv_once prints this after the driver exits. */
+    g_rsvc_quit_ok = a;
     return ok && a;
 }
 
+/* The client for the crash run: one good read, then the crash request. The driver dies instead of
+ * answering, so the reply must time out (that is how a client notices a dead service). */
+static bool rsvc_crash_client(channel_t *ch) {
+    uint64_t st = 99, w;
+    bool a = rsvc_request(ch, 1, 5, &st) && st == 0;
+    for (int i = 0; a && i < 64; i++) a = channel_recv_timeout(ch, &w, 5000);
+    kprintf("rsvc: before the crash the service answers a read: %s\n", a ? "ok" : "FAILED");
+    bool sent = channel_send_timeout(ch, (4ull << 60), 5000);
+    bool timed_out = sent && !channel_recv_timeout(ch, &st, 1500);
+    kprintf("rsvc: the reply to the crash request never comes, the client times out: %s\n",
+            timed_out ? "ok" : "FAILED");
+    return a && timed_out;
+}
+
+/* rsvc recover: crash the driver on purpose, recover (stop the device's DMA, take the frames
+ * back), then start a fresh driver and use it. Frames and objects are counted around each run. */
+static void cmd_rsvc_recover(void) {
+    /* One ordinary service run first: the first run grows the kernel's thread-stack pool and heap
+     * (8 frames were seen), which is a one-off cost and not a leak. Counting starts after it. */
+    (void)rdrv_once(1);
+    uint64_t f0 = pmm_free_frame_count();
+    uint64_t o0 = object_count();
+    bool all = true;
+    for (int round = 1; round <= 2; round++) {
+        int64_t st1 = rdrv_once(2);
+        uint64_t f1 = pmm_free_frame_count(), o1 = object_count();
+        bool ok1 = st1 != 0 && st1 != -1 && f1 == f0 && o1 == o0;
+        kprintf("rsvc: round %d: crashed run exited with status %lld, frames and objects back to the start: %s\n",
+                round, (long long)st1, ok1 ? "ok" : "FAILED");
+        if (f1 != f0) kprintf("rsvc: frames before %llu after %llu\n", (unsigned long long)f0, (unsigned long long)f1);
+        int64_t st2 = rdrv_once(1);
+        uint64_t f2 = pmm_free_frame_count(), o2 = object_count();
+        bool ok2 = st2 == 0 && f2 == f0 && o2 == o0;
+        kprintf("rsvc: round %d: the restarted driver serves the full client run, frames and objects unchanged: %s\n",
+                round, ok2 ? "ok" : "FAILED");
+        if (f2 != f0) kprintf("rsvc: frames before %llu after %llu\n", (unsigned long long)f0, (unsigned long long)f2);
+        all = all && ok1 && ok2;
+    }
+    kprintf("rsvc: recovery %s\n", all ? "PASS" : "FAIL");
+}
+
 static void cmd_rsvc(int argc, char **argv) {
-    (void)argc; (void)argv;
+    if (argc > 1 && strcmp(argv[1], "recover") == 0) { cmd_rsvc_recover(); return; }
     rdrv_run(true);
 }
 
 static void rdrv_run(bool serve) {
+    (void)rdrv_once(serve ? 1 : 0);
+}
+
+/* mode 0: the driver's own self-test; 1: serve the kernel shell client; 2: serve, then crash.
+ * Returns the driver's exit status (-1 if it never ran). */
+static int64_t rdrv_once(int mode) {
+    bool serve = mode != 0;
     const char *tag = serve ? "rsvc" : "rdrv";
     virtio_layout_t lay;
     if (!virtio_probe_layout(0x1042u, 1, &lay)) {
         kprintf("%s: no second virtio-blk device (QEMU: add another -device virtio-blk-pci,disable-legacy=on)\n", tag);
-        return;
+        return -1;
     }
     uint32_t pages = (lay.span + 4095u) / 4096u;
     uintptr_t dma = pmm_alloc_frames(4);
-    if (dma == 0) { kprintf("%s: no contiguous memory\n", tag); return; }
+    if (dma == 0) { kprintf("%s: no contiguous memory\n", tag); return -1; }
     memset(vmm_phys_to_virt(dma), 0, 4 * 4096);
     object_t *bar = device_region_create(lay.bar_phys, (uint64_t)pages * 4096u, true);
     object_t *buf = device_region_create(dma, 4 * 4096, false);
@@ -2323,11 +2376,20 @@ static void rdrv_run(bool serve) {
         int64_t pid = usermode_spawn_async_from("/bin/vblkdrv", argn, av, kt, grant, rights, nh);
         bool client_ok = true;
         if (pid > 0 && serve) {
-            client_ok = rsvc_client((channel_t *)object_payload(chobj));
+            client_ok = mode == 2 ? rsvc_crash_client((channel_t *)object_payload(chobj))
+                                  : rsvc_client((channel_t *)object_payload(chobj));
             kprintf("rsvc: the client side %s\n", client_ok ? "PASS" : "FAIL");
         }
         if (pid > 0) st = usermode_wait((uint32_t)pid);
+        if (pid > 0 && serve && mode == 1) kprintf("rsvc: the quit request is acknowledged: %s\n", g_rsvc_quit_ok ? "ok" : "FAILED");
         if (!client_ok) st = st == 0 ? 1 : st;
+    }
+    bool recovered = false;
+    if (mode == 2 && st != 0 && st != -1) {
+        /* Recovery: the process is gone, but its device may be mid-DMA. Stop the device's bus
+         * mastering first; only then are the frames safe to hand back. */
+        recovered = virtio_quiesce(0x1042u, 1);
+        kprintf("rsvc: the dead driver's device is stopped from doing DMA: %s\n", recovered ? "ok" : "FAILED");
     }
     for (int i = 0; i < 3; i++) if (hs[i] != 0) handle_close(kt, hs[i]);
     if (chh != 0) handle_close(kt, chh);
@@ -2338,8 +2400,13 @@ static void rdrv_run(bool serve) {
     /* A driver that exited cleanly reset the device first, so the device no longer touches the
      * buffer and the frames can go back. After a failure the device may still be using them, so
      * they are deliberately leaked rather than handed to someone else. */
-    if (st == 0) pmm_free_frames(dma, 4);
+    if (st == 0 || recovered) pmm_free_frames(dma, 4);
+    if (mode == 2) {
+        kprintf("%s: crashed driver recovered: %s (exit %lld)\n", tag, recovered ? "ok" : "FAILED", (long long)st);
+        return st;
+    }
     kprintf("%s: ring-3 driver %s (exit %lld)\n", tag, st == 0 ? "PASS" : "FAIL", (long long)st);
+    return st;
 }
 
 /* vblk | vblk selftest

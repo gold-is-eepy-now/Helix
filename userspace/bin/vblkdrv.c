@@ -133,7 +133,7 @@ static void reset_device(void)
 /* Service mode: after the handshake, answer block requests from the channel handle `ch` instead of
  * running the self-test. The protocol is the one /bin/blksvc speaks (a channel carries one 64-bit
  * word, so a sector is 64 words):
- *   client -> request word: op << 60 | lba      op 1 = read, 2 = write, 3 = quit
+ *   client -> request word: op << 60 | lba      op 1 = read, 2 = write, 3 = quit, 4 = crash on purpose (test hook)
  *   service -> status word: 0 accepted, 1 refused (bad op or lba past the end of the disk)
  *   read : service then sends 64 words;  write: client sends 64 words, service replies 0 when stored
  * The difference from blksvc is that the sectors live on the real device, reached through the
@@ -148,6 +148,10 @@ static int serve(handle_t ch, uint64_t capacity)
         if (helix_channel_recv(ch, &req, 5000) != 0) { check(0, "the client went away"); break; }
         uint64_t op = req >> 60, lba = req & 0xFFFFFFFFu;
         if (op == 3) { helix_channel_send(ch, 0, 3000); break; }
+        /* op 4: test hook for crash recovery (docs/42-crash-recovery.md). Dies at once, mid-service,
+         * with the device configured, the queue live and the interrupt line masked-or-not as it
+         * happens to be: exactly the state a real driver bug would leave. */
+        if (op == 4) { *(volatile int *)0 = 1; }
         if ((op != 1 && op != 2) || lba >= capacity) {
             if (helix_channel_send(ch, 1, 3000) != 0) break;
             continue;

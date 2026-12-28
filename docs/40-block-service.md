@@ -20,7 +20,7 @@ Status: works under QEMU/TCG only (`rsvc` in `make test`). A service shape, not 
 - There is no service registry or name lookup: the kernel shell hands the channel over at spawn.
   Handles still cannot be sent over a channel at run time, so a second client cannot find it.
 - One client at a time, and the client is kernel code, not a ring-3 process.
-- No restart or crash recovery: if the driver dies, the client times out (5 s) and that is all.
+- No automatic restart: if the driver dies, the client times out (5 s) and that is all. The kernel shell command `rsvc recover` shows a manual recovery and restart (docs/42-crash-recovery.md).
   After a failed run the DMA frames are deliberately leaked (the device may still use them).
 - A sector costs 64 channel round trips: this is a protocol demonstration, not a fast path.
 - A device error after a request was accepted reports status 2 for a write and for a read (the

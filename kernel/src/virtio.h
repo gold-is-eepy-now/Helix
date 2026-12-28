@@ -67,4 +67,10 @@ typedef struct {
  * not reset or configured: the caller hands the layout to a ring-3 driver that does all of that. */
 bool virtio_probe_layout(uint16_t device_id, size_t index, virtio_layout_t *out);
 
+/* Stop the index-th device with this ID from touching memory: clear its PCI bus-master bit. Used
+ * after a ring-3 driver died, before the kernel takes back the DMA frames it had been given. The
+ * device's own registers are not touched; the next driver resets it itself, and
+ * virtio_probe_layout() turns bus mastering on again. */
+bool virtio_quiesce(uint16_t device_id, size_t index);
+
 #endif /* HELIX_VIRTIO_H */

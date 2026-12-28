@@ -311,3 +311,12 @@ bool virtio_probe_layout(uint16_t device_id, size_t index, virtio_layout_t *out)
                        (cmd & 0xFFFFu) | PCI_CMD_MEMORY | PCI_CMD_BUSMASTER);
     return true;
 }
+
+bool virtio_quiesce(uint16_t device_id, size_t index) {
+    pci_function_t fn;
+    if (!pci_find_device((uint16_t)VIRTIO_VENDOR_ID, device_id, index, &fn)) return false;
+    uint32_t cmd = cfg32(&fn, PCI_COMMAND) & 0xFFFFu;
+    pci_config_write32(fn.bus, fn.device, fn.function, PCI_COMMAND, cmd & ~(uint32_t)PCI_CMD_BUSMASTER);
+    /* Read back: a device that still has bus mastering on must not have its buffers reused. */
+    return (cfg32(&fn, PCI_COMMAND) & PCI_CMD_BUSMASTER) == 0;
+}

@@ -345,10 +345,15 @@ Deferred on purpose, not done:
     ([docs/39-port-io.md](docs/39-port-io.md)).
   - Block service in ring 3 (0.5.124): `vblkdrv` serves sector reads and writes of the
     second virtio disk over a channel, with the kernel shell as client; not a registry,
-    no restart ([docs/40-block-service.md](docs/40-block-service.md)).
+    no automatic restart ([docs/40-block-service.md](docs/40-block-service.md)).
   - Run-time handle transfer (0.5.125): `SYS_CHANNEL_SEND_HANDLE` (52) and
     `SYS_CHANNEL_RECV_HANDLE` (53); rights can only narrow; tested between two ring-3
     processes ([docs/41-handle-transfer.md](docs/41-handle-transfer.md)).
+  - Crash recovery for the block service (0.5.126): `rsvc recover` kills the driver on
+    purpose, the client times out, the kernel stops the device's bus mastering and takes
+    the DMA frames back, and a fresh driver serves again. The kernel shell does the
+    restarting by hand; there is no supervisor and no registry. QEMU/TCG only
+    ([docs/42-crash-recovery.md](docs/42-crash-recovery.md)).
   - `/bin/vblkdrv` is a one-shot ring-3 virtio-blk test driver. The kernel
     grants register and DMA-region handles; the process negotiates the device,
     submits polled I/O and exits after the test. The host-side disk check
