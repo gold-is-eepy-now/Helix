@@ -103,6 +103,9 @@ static inline uint64_t helix_syscall(uint64_t native_num,
 #define SYS_IOPORT_OUT         51   /* ioport_out(handle, offset, size, value) -> 0 or -1; needs WRITE */
 #define SYS_CHANNEL_SEND_HANDLE 52  /* channel_send_handle(chan, word, timeout_ms, handle, rights) -> 0 or -1 */
 #define SYS_CHANNEL_RECV_HANDLE 53  /* channel_recv_handle(chan, &word, timeout_ms, &handle) -> 0 or -1 */
+#define SYS_SERVICE_REGISTER   54   /* service_register(name, handle, rights) -> 0 or -1; needs DUPLICATE */
+#define SYS_SERVICE_LOOKUP     55   /* service_lookup(name, rights) -> handle or -1 */
+#define SYS_SERVICE_UNREGISTER 56   /* service_unregister(name) -> 0 or -1 */
 #define SYS_SHM_CREATE         46   /* shm_create(pages) -> handle, or -1 */
 
 /* Result of SYS_STAT. Same layout as kernel/src/syscall_fs.c's user_stat_t. */
@@ -238,6 +241,21 @@ static inline int helix_channel_recv_handle(uint32_t chan, uint64_t *word, uint3
      * as plain integers), so tell it that memory changed. */
     __asm__ volatile("" ::: "memory");
     return r == UINT64_MAX ? -1 : 0;
+}
+/* The service registry (docs/43-service-registry.md): names for capabilities. */
+static inline int helix_service_register(const char *name, uint32_t handle, uint32_t rights)
+{
+    return helix_syscall(SYS_SERVICE_REGISTER, (uint64_t)(uintptr_t)name, handle, rights, 0, 0, 0, 0) == UINT64_MAX ? -1 : 0;
+}
+/* A new handle to the named service with `rights` (at most what the registrant allowed), or 0. */
+static inline uint32_t helix_service_lookup(const char *name, uint32_t rights)
+{
+    uint64_t r = helix_syscall(SYS_SERVICE_LOOKUP, (uint64_t)(uintptr_t)name, rights, 0, 0, 0, 0, 0);
+    return r == UINT64_MAX ? 0 : (uint32_t)r;
+}
+static inline int helix_service_unregister(const char *name)
+{
+    return helix_syscall(SYS_SERVICE_UNREGISTER, (uint64_t)(uintptr_t)name, 0, 0, 0, 0, 0, 0) == UINT64_MAX ? -1 : 0;
 }
 static inline int helix_pledge(uint64_t keep)
 {

@@ -349,6 +349,10 @@ Deferred on purpose, not done:
   - Run-time handle transfer (0.5.125): `SYS_CHANNEL_SEND_HANDLE` (52) and
     `SYS_CHANNEL_RECV_HANDLE` (53); rights can only narrow; tested between two ring-3
     processes ([docs/41-handle-transfer.md](docs/41-handle-transfer.md)).
+  - Service registry (0.5.127): `SYS_SERVICE_REGISTER/LOOKUP/UNREGISTER` (54-56), eight
+    names, rights ceiling per name; `/bin/svctest` finds a channel by name from a child that
+    holds no handle to it. No authority check, no owner tracking, and `rsvc` does not use it
+    yet ([docs/43-service-registry.md](docs/43-service-registry.md)).
   - Crash recovery for the block service (0.5.126): `rsvc recover` kills the driver on
     purpose, the client times out, the kernel stops the device's bus mastering and takes
     the DMA frames back, and a fresh driver serves again. The kernel shell does the

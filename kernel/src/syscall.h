@@ -77,6 +77,9 @@ enum {
     SYSCALL_IOPORT_OUT,       /* ioport_out(handle, offset, size, value) -> 0 or -1; needs WRITE; docs/39 */
     SYSCALL_CHANNEL_SEND_HANDLE, /* channel_send_handle(chan, word, timeout_ms, handle, rights) -> 0 or -1; docs/41 */
     SYSCALL_CHANNEL_RECV_HANDLE, /* channel_recv_handle(chan, &word, timeout_ms, &handle) -> 0 or -1; docs/41 */
+    SYSCALL_SERVICE_REGISTER,    /* service_register(name, handle, rights) -> 0 or -1; needs DUPLICATE on handle; docs/43 */
+    SYSCALL_SERVICE_LOOKUP,      /* service_lookup(name, rights) -> new handle or -1; docs/43 */
+    SYSCALL_SERVICE_UNREGISTER,  /* service_unregister(name) -> 0 or -1; docs/43 */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */

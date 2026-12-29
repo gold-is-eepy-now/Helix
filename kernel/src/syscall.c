@@ -26,6 +26,7 @@
 #include "object.h"
 #include "panic.h"
 #include "syscall.h"
+#include "service.h"
 #include "klog.h"
 #include "thread.h"
 #include "time.h"
@@ -91,6 +92,9 @@ static uint64_t handle_ioport_in(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t
 static uint64_t handle_ioport_out(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_channel_send_handle(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_channel_recv_handle(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_service_register(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_service_lookup(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_service_unregister(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_fd_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_lseek(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 
@@ -126,6 +130,9 @@ void syscall_init(void) {
     syscall_table[SYSCALL_IOPORT_OUT]   = handle_ioport_out;
     syscall_table[SYSCALL_CHANNEL_SEND_HANDLE] = handle_channel_send_handle;
     syscall_table[SYSCALL_CHANNEL_RECV_HANDLE] = handle_channel_recv_handle;
+    syscall_table[SYSCALL_SERVICE_REGISTER] = handle_service_register;
+    syscall_table[SYSCALL_SERVICE_LOOKUP] = handle_service_lookup;
+    syscall_table[SYSCALL_SERVICE_UNREGISTER] = handle_service_unregister;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -372,6 +379,48 @@ static uint64_t handle_channel_recv_handle(uint64_t a1, uint64_t a2, uint64_t a3
     }
     if (!usermem_copy_out(a2, &value, sizeof(value)) || !usermem_copy_out(a4, &h, sizeof(h))) return UINT64_MAX;
     return 0;
+}
+
+/* SYS_SERVICE_REGISTER(name, handle, rights): publish the capability in `handle` under `name`
+ * (docs/43). Same rule as sending a handle: DUPLICATE on it, and `rights` a non-empty subset of
+ * what it holds, so a client of the name can never get more than the registrant had. The caller
+ * keeps its own handle. Fails if the name is bad or already taken. */
+static uint64_t handle_service_register(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a4; (void)a5; (void)a6; (void)a7;
+    char name[SERVICE_NAME_MAX];
+    if (!usermem_copy_str(name, sizeof name, a1)) return UINT64_MAX;
+    if (a2 > UINT32_MAX || a3 == 0 || (a3 & ~(uint64_t)OBJECT_RIGHT_ALL) != 0) return UINT64_MAX;
+    handle_info_t info;
+    if (!handle_inspect(uhandle_table(), (handle_t)a2, &info)) return UINT64_MAX;
+    if ((info.rights & OBJECT_RIGHT_DUPLICATE) == 0 || ((uint32_t)a3 & ~info.rights) != 0) return UINT64_MAX;
+    object_t *obj = handle_get(uhandle_table(), (handle_t)a2, OBJECT_RIGHT_DUPLICATE, OBJECT_TYPE_NONE);
+    if (obj == NULL) return UINT64_MAX;
+    bool ok = service_register(name, obj, (uint32_t)a3);
+    object_release(obj);         /* the registry took its own reference */
+    return ok ? 0 : UINT64_MAX;
+}
+
+/* SYS_SERVICE_LOOKUP(name, rights): a new handle to the capability registered under `name`, with
+ * `rights`, which must be a non-empty subset of the ceiling the registrant set. */
+static uint64_t handle_service_lookup(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    char name[SERVICE_NAME_MAX];
+    if (!usermem_copy_str(name, sizeof name, a1)) return UINT64_MAX;
+    if (a2 == 0 || (a2 & ~(uint64_t)OBJECT_RIGHT_ALL) != 0) return UINT64_MAX;
+    uint32_t ceiling = 0;
+    object_t *obj = service_lookup(name, &ceiling);
+    if (obj == NULL) return UINT64_MAX;
+    uint32_t h = 0;
+    if (((uint32_t)a2 & ~ceiling) == 0) h = handle_create(uhandle_table(), obj, (uint32_t)a2);
+    object_release(obj);         /* the table holds its own reference if it was created */
+    return h == 0 ? UINT64_MAX : h;
+}
+
+static uint64_t handle_service_unregister(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    char name[SERVICE_NAME_MAX];
+    if (!usermem_copy_str(name, sizeof name, a1)) return UINT64_MAX;
+    return service_unregister(name) ? 0 : UINT64_MAX;
 }
 
 /* Disabled. This used to turn a global object id from user space into a handle with any
