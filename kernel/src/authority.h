@@ -30,7 +30,9 @@
 #define AUTH_INPUT  0x10ULL   /* read_input: the console keyboard */
 #define AUTH_PROC   0x20ULL   /* spawn, execve, wait */
 #define AUTH_INFO   0x40ULL   /* object_count */
-#define AUTH_ALL    0x7fULL
+#define AUTH_SVCREG 0x80ULL   /* service_register, service_unregister (docs/43) */
+#define AUTH_SVCUSE 0x100ULL  /* service_lookup */
+#define AUTH_ALL    0x1ffULL
 
 /* A process holds `have`; does it hold every bit of `need`? */
 static inline bool authority_allows(uint64_t have, uint64_t need) {

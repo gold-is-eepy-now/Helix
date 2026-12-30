@@ -861,6 +861,8 @@ static uint64_t authority_needed(uint64_t nr) {
     case SYSCALL_READ_INPUT:                                    return AUTH_INPUT;
     case SYSCALL_SPAWN: case SYSCALL_EXECVE: case SYSCALL_WAIT: return AUTH_PROC;
     case SYSCALL_OBJECT_COUNT:                                  return AUTH_INFO;
+    case SYSCALL_SERVICE_REGISTER: case SYSCALL_SERVICE_UNREGISTER: return AUTH_SVCREG;
+    case SYSCALL_SERVICE_LOOKUP:                                return AUTH_SVCUSE;
     default:                                                    return 0;
     }
 }

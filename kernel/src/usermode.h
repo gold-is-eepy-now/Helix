@@ -108,6 +108,10 @@ bool usermode_is_active(void);
 uint64_t usermode_authority(void);
 void usermode_set_authority(uint64_t mask);
 
+/* The pid of the async process running on this thread (spawn), or 0 for a kernel thread or a
+ * process started by execve/launch, which has no pid. The service registry uses it as the owner. */
+uint32_t usermode_current_pid(void);
+
 /* Called by the exit syscall: unwind back to usermode_run_test. Does not return. */
 void usermode_exit(uint64_t status);
 

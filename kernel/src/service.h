@@ -24,4 +24,8 @@ bool service_unregister(const char *name);
 
 uint32_t service_count(void);
 
+/* Drop every name owned by process `pid` (called when it exits). Owner 0 means "no owner" and is
+ * never released. */
+void service_release_owner(uint32_t pid);
+
 #endif

@@ -199,7 +199,9 @@ uint64_t helix_object_count(void);
 #define HELIX_AUTH_INPUT 0x10ULL
 #define HELIX_AUTH_PROC  0x20ULL
 #define HELIX_AUTH_INFO  0x40ULL
-#define HELIX_AUTH_ALL   0x7fULL
+#define HELIX_AUTH_SVCREG 0x80ULL
+#define HELIX_AUTH_SVCUSE 0x100ULL
+#define HELIX_AUTH_ALL   0x1ffULL
 /* Wait for an interrupt-line handle to fire (count >= 1), 0 on timeout, -1 on error; then ack to
  * let the line fire again once the device has been serviced (docs/38-irq-delivery.md). */
 static inline int64_t helix_irq_wait(uint32_t handle, uint32_t timeout_ms)

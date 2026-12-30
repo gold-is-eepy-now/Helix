@@ -41,15 +41,32 @@ wider rights), a full table, slot reuse, lookup after unregistering, and that th
 count is back to where it started. All passed under TCG. I did not build a deliberately broken
 kernel to confirm each check can fail.
 
+## Authority and ownership (0.5.128)
+
+- **Two authority bits** (authority.h, the pledge-style mask from docs/37): `AUTH_SVCREG` (0x80)
+  gates register and unregister, `AUTH_SVCUSE` (0x100) gates lookup. `AUTH_ALL` is now 0x1ff.
+  Every process still starts with all bits, so nothing shipped is confined yet; a process that
+  calls `pledge` without them can no longer touch names. A refused call returns -1 and leaves the
+  table unchanged.
+- **Owner tracking.** A name records the pid of the async process (`spawn`) that registered it,
+  and `proc_finish` drops every name that pid owns, so a dead service's name no longer lingers.
+  `svctest` checks it: a child registers `svc.owned` and exits without unregistering, and the
+  parent's lookup then fails. A process started by execve (`exec` from the kernel shell, or a
+  program run from the userland shell) has no pid, so its names have no owner and stay until
+  unregistered; `svctest` unregisters its own for that reason.
+
 ## Honest limits
 
-- **No authority check.** Any process can register, look up or unregister any name: there is no
-  `AUTH_*` bit for services yet (adding one changes `AUTH_ALL`, which `authtest` depends on).
-  A hostile process could unregister or squat on a name. This is the main thing to fix before
-  anything shipped depends on it.
-- No owner tracking: names are not removed when the registrant exits. Whoever recovers a dead
-  service must unregister it by hand (the kernel shell cannot yet; ring-3 programs can).
-- No notification when a name appears or changes; a client that fails a lookup must retry.
+- The authority bits only help once something drops them. Today every process holds them, so any
+  process can still register, look up or unregister any name (the ring-3 test shows the bits
+  work when a process narrows itself).
+- Owner tracking covers spawn-started processes only (see above). A process that execs a new
+  program inherits no ownership.
+- Nothing stops one process from unregistering another's name while both hold `AUTH_SVCREG`:
+  names are not tied to the registrant's right to remove them.
+- No notification when a name appears or changes; a client whose lookup fails must retry.
 - A flat namespace of eight names; no hierarchy, no per-user names.
 - The block service (`rsvc`) does not use the registry yet; the kernel shell still hands it
   its channel at spawn.
+- Checked under QEMU/TCG only. No deliberately broken kernel was built to prove each new check
+  can fail.

@@ -6,11 +6,13 @@
 
 #include "kstring.h"
 #include "thread.h"
+#include "usermode.h"
 
 typedef struct {
     char name[SERVICE_NAME_MAX];
     object_t *obj;           /* NULL = free slot */
     uint32_t rights;
+    uint32_t owner;          /* pid of the registering async process, 0 = none */
 } service_entry_t;
 
 static service_entry_t g_services[SERVICE_MAX];
@@ -44,6 +46,7 @@ bool service_register(const char *name, object_t *obj, uint32_t rights) {
         if (slot != NULL && object_retain(obj)) {
             strcpy(slot->name, name);
             slot->rights = rights;
+            slot->owner = usermode_current_pid();
             slot->obj = obj;
             ok = true;
         }
@@ -70,7 +73,7 @@ bool service_unregister(const char *name) {
     uint64_t f = thread_critical_enter();
     service_entry_t *e = find(name);
     object_t *o = NULL;
-    if (e != NULL) { o = e->obj; e->obj = NULL; e->name[0] = '\0'; e->rights = 0; }
+    if (e != NULL) { o = e->obj; e->obj = NULL; e->name[0] = '\0'; e->rights = 0; e->owner = 0; }
     thread_critical_exit(f);
     if (o == NULL) return false;
     object_release(o);       /* outside the critical section: release may run a destructor */
@@ -83,4 +86,22 @@ uint32_t service_count(void) {
     for (int i = 0; i < SERVICE_MAX; i++) if (g_services[i].obj != NULL) n++;
     thread_critical_exit(f);
     return n;
+}
+
+void service_release_owner(uint32_t pid) {
+    if (pid == 0) return;
+    object_t *drop[SERVICE_MAX];
+    int n = 0;
+    uint64_t f = thread_critical_enter();
+    for (int i = 0; i < SERVICE_MAX; i++) {
+        if (g_services[i].obj != NULL && g_services[i].owner == pid) {
+            drop[n++] = g_services[i].obj;
+            g_services[i].obj = NULL;
+            g_services[i].name[0] = '\0';
+            g_services[i].rights = 0;
+            g_services[i].owner = 0;
+        }
+    }
+    thread_critical_exit(f);
+    for (int i = 0; i < n; i++) object_release(drop[i]);   /* outside the critical section */
 }

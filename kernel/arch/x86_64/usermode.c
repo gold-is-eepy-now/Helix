@@ -21,6 +21,7 @@
 #include "ufile.h"
 #include "uhandle.h"
 #include "object.h"
+#include "service.h"
 #include "thread.h"
 #include "userprogs.h"
 #include "vmm.h"
@@ -498,6 +499,11 @@ uint64_t usermode_authority(void) {
     return p != NULL ? p->authority : AUTH_ALL;
 }
 
+uint32_t usermode_current_pid(void) {
+    proc_t *p = thread_user_data(thread_current());
+    return p != NULL ? p->pid : 0;
+}
+
 void usermode_set_authority(uint64_t mask) {
     proc_t *p = thread_user_data(thread_current());
     if (p != NULL) p->authority = mask;
@@ -688,6 +694,7 @@ static void proc_finish(proc_t *p, int64_t status) {
     g_proc_pages = NULL;
     vmm_destroy_as(p->as_obj);
     p->as_obj = NULL;
+    service_release_owner(p->pid);   /* names it registered die with it (docs/43) */
     uhandle_reset();                 /* closes the handles it still holds */
     g_active = false;
     p->status = status;

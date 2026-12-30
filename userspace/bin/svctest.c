@@ -51,6 +51,18 @@ int main(void)
     check(helix_channel_recv(b, &v, 4000) == 0 && v == 0x5E7C, "the child found the channel by name and sent on it");
     check(helix_wait(pid) == 0, "the child exits 0: its lookups, refusals and read-only check all went as expected");
 
+    /* A child with the publish authority dropped, then the lookup authority dropped. */
+    const char *cargv[] = { "/bin/svcchild", "confined", NULL };
+    int64_t cpid = helix_spawn_async("/bin/svcchild", cargv, NULL, 0, 0);
+    check(cpid > 0 && helix_wait(cpid) == 0, "a child confined by pledge cannot register or unregister, and loses lookup when that bit goes too");
+    check(helix_service_lookup("svc.conf", HELIX_RIGHT_READ) == 0, "the confined child's refused register left no name behind");
+
+    /* A child registers a name and exits without unregistering: the kernel must drop it. */
+    const char *oargv[] = { "/bin/svcchild", "owner", NULL };
+    int64_t opid = helix_spawn_async("/bin/svcchild", oargv, NULL, 0, 0);
+    check(opid > 0 && helix_wait(opid) == 0, "a child registers svc.owned and exits");
+    check(helix_service_lookup("svc.owned", HELIX_RIGHT_READ) == 0, "its name is gone after it exits (owner tracking)");
+
     check(helix_service_lookup("svc.nope", HELIX_RIGHT_READ) == 0, "looking up an unknown name fails");
     check(helix_service_lookup("svc.test", ALL) == 0, "a lookup wider than the registered ceiling fails");
     check(helix_service_lookup("svc.test", 0) == 0, "a lookup with no rights fails");
