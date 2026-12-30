@@ -116,13 +116,44 @@ Also, in the same change:
 ## Coding rules
 
 - C11 freestanding. **No host libc in the kernel.** Since 0.5.129 a small part of the x86_64 kernel is Rust
-  (`rust/helix-rs`, `no_std`, `core` only, called through a C ABI; see docs/44-rust.md). New code is
-  still C unless the owner says otherwise. `tools/setup-rust.sh` prepares the toolchain; `RUST=0` builds without it.
+  (`rust/helix-rs`, `no_std`, `core` only, called through a C ABI; see docs/44-rust.md). New code follows the
+  language policy below. `tools/setup-rust.sh` prepares the toolchain; `RUST=0` builds without it.
 - No floating point / SIMD in the kernel.
 - Fixed-width integer types only (`uint32_t`, `int64_t`, ...).
 - Keep modules small and single-purpose; comment the *why*.
 - The kernel `Makefile` globs `kernel/src/*.c`; new files are picked up
   automatically.
+
+## Language policy (project owner, 2026-12-30)
+
+C stays the foundational language. Rust takes ownership of increasingly substantial subsystems,
+and is used for anything the kernel does not need in order to boot.
+
+**C remains responsible for:** the existing kernel foundations; boot and initialisation;
+architecture-specific code; interrupt handling; the existing memory management; the existing
+hardware support.
+
+**Rust is available for:** new device drivers; networking components; filesystem
+implementations; kernel services; memory-sensitive components; userland utilities and
+applications.
+
+How to apply it:
+
+- New code in the Rust-available areas should be Rust once the groundwork it needs exists (see
+  "What does not exist yet" in docs/44-rust.md). Until then say so rather than writing C by
+  default or faking the groundwork.
+- Existing C in those areas (the network stack, ext4, FAT32, the current drivers) stays C until
+  someone deliberately replaces it, with the same tests passing. Do not rewrite working C only
+  to change language.
+- Anything the kernel needs to boot stays C: if the system cannot reach a shell without it, it is
+  not a Rust candidate.
+- The code-source rule still applies: look for human-made, permissively licensed code (including
+  `no_std` Rust crates) and adapt it before generating anything. Record source, author and
+  licence in the file header and `third-party/NOTICE`.
+- Every `unsafe` block carries a `SAFETY:` comment; the C boundary lives in one place per
+  subsystem, not scattered through the code.
+- Rust is part of the build (`RUST=1`); `RUST=0` stays a supported way to build a kernel that
+  boots, but it will lose whatever Rust owns.
 
 ## Layout
 
@@ -130,6 +161,7 @@ Also, in the same change:
 - `drivers/` — native driver services (planned).
 - `runtime/` — user-space runtimes, incl. future Linux/BSD layers (planned).
 - `userspace/` — native programs and libraries (planned).
+- `rust/` — the Rust part of the kernel (`rust/helix-rs`, docs/44-rust.md).
 - `tools/` — image builder and QEMU runner.
 - `tests/` — automated boot tests.
 - `docs/` — vision, boot chain, architecture.

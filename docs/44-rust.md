@@ -51,6 +51,44 @@ crate (for example for networking), after checking its licence and that it build
   (`FAIL`, 1 failed) and `svctest` (`a name with upper-case letters is refused: FAILED`) failed.
   The correct code was restored before the full test run.
 
+## Language policy (project owner, 2026-12-30)
+
+C stays the foundation; Rust takes ownership of increasingly substantial subsystems.
+
+| C remains responsible for | Rust is available for |
+| --- | --- |
+| existing kernel foundations | new device drivers |
+| boot and initialisation | networking components |
+| architecture-specific code | filesystem implementations |
+| interrupt handling | kernel services |
+| existing memory management | memory-sensitive components |
+| existing hardware support | userland utilities and applications |
+
+Rule of thumb: Rust for anything the kernel does not need to boot. Existing working C is not
+rewritten just to change language; it is replaced deliberately, with the same tests passing. The
+rules in CLAUDE.md still apply (human-made code first, honest status, full test sequence).
+
+## What does not exist yet
+
+The policy is ahead of the infrastructure. Today the Rust part has one function and only `core`.
+Before Rust can own a driver, a network component or a filesystem it needs:
+
+1. **An allocator.** `alloc` (`Vec`, `Box`) is not built, and there is no `#[global_allocator]`
+   over `kmalloc`/`kfree`. Allocation failure policy (return an error, never panic) must be decided.
+2. **A bindings module.** One place declaring the C kernel API Rust may call (`kprintf`, object
+   and handle functions, the frame allocator, locks), so `unsafe extern` blocks are not scattered.
+3. **Locking and interrupt-safety rules.** Kernel locks are short interrupt-off sections (`irqlock.h`);
+   Rust needs a wrapper that makes the same rule hard to break.
+4. **A driver/service registration path** so a Rust component can plug in the way the C drivers
+   do (`driver.c`, the object manager), and a way to run its tests in the existing suite.
+5. **A userland target.** Ring-3 programs are built with gcc against `libhelix`; Rust userland
+   needs its own target (user address space, no red-zone rules differ), a syscall crate over
+   `int $0x80`, and a way to embed the binaries in `/bin`.
+6. **Crate sourcing.** Candidate `no_std` crates for networking, filesystems and virtio need
+   their licences and `no_std`/target support checked before adoption (not done).
+
+Each is a small, testable step; none is started beyond the pilot.
+
 ## Honest limits
 
 - It is one small, pure function. It shows the toolchain works, not that Rust improves speed

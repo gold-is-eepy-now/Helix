@@ -353,6 +353,10 @@ Deferred on purpose, not done:
     names, rights ceiling per name; `/bin/svctest` finds a channel by name from a child that
     holds no handle to it. 0.5.128 added `AUTH_SVCREG`/`AUTH_SVCUSE` and release of a spawn-started
     process's names when it exits; `rsvc` does not use it yet ([docs/43-service-registry.md](docs/43-service-registry.md)).
+  - Language policy (owner, 2026-12-30): C stays foundational (boot, architecture code, interrupts,
+    existing memory management and hardware support); Rust is for new drivers, networking,
+    filesystems, kernel services, memory-sensitive components and userland, and for anything not
+    needed to boot. Groundwork still missing is listed in [docs/44-rust.md](docs/44-rust.md).
   - Rust pilot (0.5.129): a `no_std` Rust library is linked into the x86_64 kernel and owns the
     service-name rule; `rust` shell command and a negative control show it is in the path. One
     function, generated code, QEMU/TCG only ([docs/44-rust.md](docs/44-rust.md)).
