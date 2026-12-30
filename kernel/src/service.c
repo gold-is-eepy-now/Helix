@@ -17,6 +17,11 @@ typedef struct {
 
 static service_entry_t g_services[SERVICE_MAX];
 
+#ifdef HELIX_RUST
+/* The name rule lives in Rust (rust/helix-rs/src/lib.rs, docs/44-rust.md). */
+extern bool helix_service_name_ok(const char *name);
+static bool name_ok(const char *name) { return helix_service_name_ok(name); }
+#else
 /* 1..SERVICE_NAME_MAX-1 characters from [a-z0-9._-]: no spaces or control bytes in a name. */
 static bool name_ok(const char *name) {
     if (name == NULL) return false;
@@ -28,6 +33,7 @@ static bool name_ok(const char *name) {
     }
     return n > 0;
 }
+#endif
 
 static service_entry_t *find(const char *name) {
     for (int i = 0; i < SERVICE_MAX; i++)

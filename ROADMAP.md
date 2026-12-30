@@ -353,6 +353,9 @@ Deferred on purpose, not done:
     names, rights ceiling per name; `/bin/svctest` finds a channel by name from a child that
     holds no handle to it. 0.5.128 added `AUTH_SVCREG`/`AUTH_SVCUSE` and release of a spawn-started
     process's names when it exits; `rsvc` does not use it yet ([docs/43-service-registry.md](docs/43-service-registry.md)).
+  - Rust pilot (0.5.129): a `no_std` Rust library is linked into the x86_64 kernel and owns the
+    service-name rule; `rust` shell command and a negative control show it is in the path. One
+    function, generated code, QEMU/TCG only ([docs/44-rust.md](docs/44-rust.md)).
   - Crash recovery for the block service (0.5.126): `rsvc recover` kills the driver on
     purpose, the client times out, the kernel stops the device's bus mastering and takes
     the DMA frames back, and a fresh driver serves again. The kernel shell does the

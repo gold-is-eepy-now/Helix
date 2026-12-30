@@ -141,12 +141,32 @@ ifeq ($(strip $(OBJECTS)),)
 $(error No kernel sources found in $(SRC_DIR))
 endif
 
+# The Rust part (docs/44-rust.md): a no_std static library built for a custom kernel target with
+# core compiled from source (build-std). RUST=0 builds the kernel without it. tools/setup-rust.sh
+# prepares the toolchain. RUSTC_BOOTSTRAP=1 is how a stable rustc is allowed -Z flags.
+RUST ?= 1
+RUST_DIR := ../rust/helix-rs
+RUST_LIB := $(BUILD_DIR)/rust/x86_64-helix-kernel/release/libhelix_rs.a
+ifeq ($(RUST),1)
+CFLAGS += -DHELIX_RUST=1
+RUST_SRCS := $(wildcard $(RUST_DIR)/src/*.rs) $(RUST_DIR)/Cargo.toml $(RUST_DIR)/x86_64-helix-kernel.json
+RUST_OBJ := $(RUST_LIB)
+$(RUST_LIB): $(RUST_SRCS)
+	@command -v cargo >/dev/null || { echo "[rust] cargo not found: install rustup, or build with RUST=0"; exit 1; }
+	@[ -f "$$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml" ] || { echo "[rust] the Rust library source is missing: run tools/setup-rust.sh, or build with RUST=0"; exit 1; }
+	@mkdir -p $(dir $@)
+	RUSTC_BOOTSTRAP=1 cargo build --release --quiet --manifest-path $(RUST_DIR)/Cargo.toml \
+	    --target-dir $(BUILD_DIR)/rust --target $(RUST_DIR)/x86_64-helix-kernel.json \
+	    -Zjson-target-spec -Zbuild-std=core,compiler_builtins
+	@echo "[rust] built $@"
+endif
+
 .PHONY: all clean
 all: $(KERNEL)
 
-$(KERNEL): $(OBJECTS) linker.ld
+$(KERNEL): $(OBJECTS) $(RUST_OBJ) linker.ld
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(LDFLAGS) $(OBJECTS) -o $@
+	$(CC) $(CFLAGS) $(LDFLAGS) $(OBJECTS) $(RUST_OBJ) -o $@
 	@echo "[kernel] linked $@"
 
 $(BUILD_DIR)/obj/%.o: $(SRC_DIR)/%.c

@@ -18,6 +18,7 @@
 #include <limine.h>
 
 #include "capability.h"
+#include "rust_glue.h"
 #include "channel.h"
 #include "thread.h"
 #include "console.h"
@@ -2311,6 +2312,15 @@ static void cmd_rsvc_recover(void) {
     kprintf("rsvc: recovery %s\n", all ? "PASS" : "FAIL");
 }
 
+/* rust: say whether the Rust part is built in and run its self-test (docs/44-rust.md). */
+static void cmd_rust(int argc, char **argv) {
+    (void)argc; (void)argv;
+    if (!rust_enabled()) { kprintf("rust: not built (RUST=0)\n"); return; }
+    uint32_t checks = 0;
+    int failed = rust_selftest(&checks);
+    kprintf("rust: %s (%u checks, %d failed)\n", failed == 0 ? "PASS" : "FAIL", (unsigned)checks, failed);
+}
+
 static void cmd_rsvc(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "recover") == 0) { cmd_rsvc_recover(); return; }
     rdrv_run(true);
@@ -4081,6 +4091,7 @@ const command_t helix_commands[] = {
     {"rdrv", "run the virtio-blk driver in ring 3 on the second virtio disk", cmd_rdrv},
     {"input", "list input devices; `input selftest` checks the input subsystem", cmd_input},
     {"shm", "show pages held by shared-memory regions: shm [label]", cmd_shm},
+    {"rust", "run the Rust part of the kernel's self-test (docs/44-rust.md)", cmd_rust},
     {"rsvc", "run the ring-3 virtio-blk driver as a block service the kernel shell uses over a channel", cmd_rsvc},
     {"iotest", "give a ring-3 process I/O-port capabilities and check its rights", cmd_iotest},
     {"devtest", "give a ring-3 process device-region capabilities and check its rights", cmd_devtest},

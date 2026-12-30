@@ -1,0 +1,16 @@
+# Helix kernel, Rust part (docs/44-rust.md). A no_std static library linked into the x86_64 kernel.
+# Not a workspace member of anything else; built by kernel/Makefile, not by hand.
+[package]
+name = "helix-rs"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "helix_rs"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = false

@@ -1051,6 +1051,12 @@ def main():
             check('rsvc recover: round 2 crash cleaned up', 'rsvc: round 2: crashed run exited with status 4110, frames and objects back to the start: ok', timeout=120)
             check('rsvc recover: round 2 restarted driver serves a full run', 'rsvc: round 2: the restarted driver serves the full client run, frames and objects unchanged: ok', timeout=120)
             check('rsvc recover: the kernel reports recovery passed', 'rsvc: recovery PASS', timeout=120)
+            # The Rust part (docs/44-rust.md): built in unless the build was made with RUST=0.
+            ser.send("rust\n")
+            if os.environ.get("RUST", "1") == "0":
+                check('rust: reported as not built (RUST=0)', 'rust: not built (RUST=0)', timeout=30)
+            else:
+                check('rust: the Rust self-test passes', 'rust: PASS (14 checks, 0 failed)', timeout=30)
             ser.send("vblk selftest\n")
             check("vblk reads across a chunk boundary", "vblk: read 8 sectors across a chunk boundary: ok", timeout=60)
             check("vblk writes in both ways", "vblk: write 8 sectors (a 5-sector call and 3 single sectors): ok", timeout=60)
