@@ -68,26 +68,36 @@ Rule of thumb: Rust for anything the kernel does not need to boot. Existing work
 rewritten just to change language; it is replaced deliberately, with the same tests passing. The
 rules in CLAUDE.md still apply (human-made code first, honest status, full test sequence).
 
-## What does not exist yet
+## What exists (0.5.130) and what does not
 
-The policy is ahead of the infrastructure. Today the Rust part has one function and only `core`.
-Before Rust can own a driver, a network component or a filesystem it needs:
+Built and tested under QEMU/TCG (kernel shell `rust`, 30 checks):
 
-1. **An allocator.** `alloc` (`Vec`, `Box`) is not built, and there is no `#[global_allocator]`
-   over `kmalloc`/`kfree`. Allocation failure policy (return an error, never panic) must be decided.
-2. **A bindings module.** One place declaring the C kernel API Rust may call (`kprintf`, object
-   and handle functions, the frame allocator, locks), so `unsafe extern` blocks are not scattered.
-3. **Locking and interrupt-safety rules.** Kernel locks are short interrupt-off sections (`irqlock.h`);
-   Rust needs a wrapper that makes the same rule hard to break.
-4. **A driver/service registration path** so a Rust component can plug in the way the C drivers
-   do (`driver.c`, the object manager), and a way to run its tests in the existing suite.
-5. **A userland target.** Ring-3 programs are built with gcc against `libhelix`; Rust userland
-   needs its own target (user address space, no red-zone rules differ), a syscall crate over
-   `int $0x80`, and a way to embed the binaries in `/bin`.
-6. **Crate sourcing.** Candidate `no_std` crates for networking, filesystems and virtio need
-   their licences and `no_std`/target support checked before adoption (not done).
+1. **An allocator.** `alloc` is built and `kalloc.rs` is the `#[global_allocator]` over
+   `kmalloc`/`kfree` (refusing alignment above the heap's 16 bytes). **Allocation failure policy:**
+   the crate is built with `--cfg no_global_oom_handling` (as Rust-for-Linux does), so
+   `Vec::push`, `Box::new`, `vec!` and `format!` do not compile. Only fallible calls exist, so
+   running out of memory is an `Err` the caller handles, never a panic. `KVec<T>` exposes
+   `try_push`/`try_reserve`. The self-test checks growth, that dropping returns every byte to the
+   heap, and that a 1 TiB and an overflowing reservation fail cleanly and leak nothing. No
+   `Box`/`Rc`/`String` wrapper exists yet (`Box::try_new` is unstable).
+2. **A bindings module.** `ffi.rs` is the only place that declares C functions (`kmalloc`,
+   `kfree`, `kprintf`, `heap_used_bytes`, the irq-lock pair, the panic hook). Only these few are
+   bound; a subsystem that needs more adds them there.
+3. **Locking.** `IrqLock<T>` wraps the kernel's one-CPU interrupt-off section (`irqlock.h`) in a
+   guard that restores the saved flags on drop and nests. It is correct on one CPU only (it is not
+   a spinlock) and the guard must not be held across anything that blocks.
+4. **Output.** `kprint!`/`kprintln!` give `core::fmt` formatting through `kprintf("%s")` without
+   allocating.
 
-Each is a small, testable step; none is started beyond the pilot.
+Still missing before Rust can own a driver, a network component or a filesystem:
+
+- **Registration:** a way for a Rust component to plug in the way the C drivers do (`driver.c`,
+  the object manager), and bindings for objects, handles, channels and the frame allocator.
+- **A userland target** for ring-3 Rust: its own target spec, a syscall crate over `int $0x80`, and
+  embedding the binaries in `/bin`.
+- **Crate sourcing:** licences and `no_std`/target support of candidate crates (networking,
+  filesystems, virtio) checked before adoption. Nothing is adopted; all Rust so far is generated.
+- Fallible wrappers beyond `KVec` (`Box`, strings, maps), and a decision on `Arc`/`Rc`.
 
 ## Honest limits
 
@@ -100,3 +110,8 @@ Each is a small, testable step; none is started beyond the pilot.
   Windows or macOS hosts, CI.
 - `RUSTC_BOOTSTRAP=1` and `-Zbuild-std` are unstable interfaces.
 - The kernel image grew; I did not measure by how much against a C-only build.
+- The allocator and the lock wrapper were checked in QEMU only, with a negative control (a no-op
+  `dealloc` and a no-op guard drop made 3 checks fail). Nothing exercises them from an interrupt
+  handler or from two threads at once.
+- `alloc_error_handler` and `vec_push_within_capacity` are unstable features, enabled the same
+  way as `-Zbuild-std` (`RUSTC_BOOTSTRAP=1`).

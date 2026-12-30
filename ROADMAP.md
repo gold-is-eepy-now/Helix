@@ -357,6 +357,9 @@ Deferred on purpose, not done:
     existing memory management and hardware support); Rust is for new drivers, networking,
     filesystems, kernel services, memory-sensitive components and userland, and for anything not
     needed to boot. Groundwork still missing is listed in [docs/44-rust.md](docs/44-rust.md).
+  - Rust groundwork (0.5.130): `alloc` over the kernel heap with fallible-only APIs, a single
+    bindings module, `IrqLock<T>` and `kprint!`, 30 self-test checks with a negative control.
+    No Rust driver or userland target yet ([docs/44-rust.md](docs/44-rust.md)).
   - Rust pilot (0.5.129): a `no_std` Rust library is linked into the x86_64 kernel and owns the
     service-name rule; `rust` shell command and a negative control show it is in the path. One
     function, generated code, QEMU/TCG only ([docs/44-rust.md](docs/44-rust.md)).

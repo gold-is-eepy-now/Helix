@@ -1056,7 +1056,8 @@ def main():
             if os.environ.get("RUST", "1") == "0":
                 check('rust: reported as not built (RUST=0)', 'rust: not built (RUST=0)', timeout=30)
             else:
-                check('rust: the Rust self-test passes', 'rust: PASS (14 checks, 0 failed)', timeout=30)
+                check('rust: core::fmt output works through kprint', 'rust: formatted output works: 42 -7 ff Some("ok")', timeout=30)
+                check('rust: the Rust self-test passes', 'rust: PASS (30 checks, 0 failed)', timeout=30)
             ser.send("vblk selftest\n")
             check("vblk reads across a chunk boundary", "vblk: read 8 sectors across a chunk boundary: ok", timeout=60)
             check("vblk writes in both ways", "vblk: write 8 sectors (a 5-sector call and 3 single sectors): ok", timeout=60)

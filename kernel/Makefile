@@ -155,9 +155,10 @@ $(RUST_LIB): $(RUST_SRCS)
 	@command -v cargo >/dev/null || { echo "[rust] cargo not found: install rustup, or build with RUST=0"; exit 1; }
 	@[ -f "$$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml" ] || { echo "[rust] the Rust library source is missing: run tools/setup-rust.sh, or build with RUST=0"; exit 1; }
 	@mkdir -p $(dir $@)
-	RUSTC_BOOTSTRAP=1 cargo build --release --quiet --manifest-path $(RUST_DIR)/Cargo.toml \
+	RUSTC_BOOTSTRAP=1 RUSTFLAGS="--cfg no_global_oom_handling" cargo build --release --quiet \
+	    --manifest-path $(RUST_DIR)/Cargo.toml \
 	    --target-dir $(BUILD_DIR)/rust --target $(RUST_DIR)/x86_64-helix-kernel.json \
-	    -Zjson-target-spec -Zbuild-std=core,compiler_builtins
+	    -Zjson-target-spec -Zbuild-std=core,alloc,compiler_builtins
 	@echo "[rust] built $@"
 endif
 

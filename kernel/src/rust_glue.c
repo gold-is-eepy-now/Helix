@@ -1,6 +1,7 @@
 /* rust_glue.c — the C side of the Rust part of the kernel (docs/44-rust.md). Helix glue. */
 #include "rust_glue.h"
 
+#include "irqlock.h"
 #include "panic.h"
 
 #ifdef HELIX_RUST
@@ -12,6 +13,11 @@ extern uint32_t helix_rust_selftest(uint32_t *checks_out);
 __attribute__((noreturn)) void helix_rust_panic(void) {
     panic("panic in Rust code");
 }
+
+/* The kernel's one-CPU lock for Rust (rust/helix-rs/src/irqlock.rs): irqlock.h functions are
+ * static inline, so Rust calls these out-of-line copies. */
+uint64_t helix_irq_save(void) { return (uint64_t)irqlock_save(); }
+void helix_irq_restore(uint64_t flags) { irqlock_restore((unsigned long)flags); }
 
 bool rust_enabled(void) { return true; }
 
