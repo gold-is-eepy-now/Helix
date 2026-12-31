@@ -16,6 +16,7 @@
 
 #include "libhelix.h"
 
+#define SERVICE_NAME "blk0"      /* the registry name of the block service; the kernel client uses the same */
 #define BAR_VA   0x20000000ULL
 #define DMA_VA   0x20100000ULL
 
@@ -143,6 +144,12 @@ static int serve(handle_t ch, uint64_t capacity)
 {
     uint8_t sector[512];
     uint32_t served = 0;
+    /* Publish the service under its name (docs/40-block-service.md): the client finds the channel
+     * through the registry instead of being handed it. The registry's rights ceiling is READ|WRITE,
+     * so a client can never get DUPLICATE on it. A second registration of the same name must fail. */
+    check(helix_service_register(SERVICE_NAME, ch, HELIX_RIGHT_READ | HELIX_RIGHT_WRITE) == 0,
+          "register the service channel by name");
+    check(helix_service_register(SERVICE_NAME, ch, HELIX_RIGHT_READ) == -1, "registering the same name again is refused");
     for (;;) {
         uint64_t req = 0;
         if (helix_channel_recv(ch, &req, 5000) != 0) { check(0, "the client went away"); break; }
@@ -174,6 +181,9 @@ static int serve(handle_t ch, uint64_t capacity)
         served++;
     }
     printf("  vblkdrv served %u requests\n", (unsigned)served);
+    /* A clean exit withdraws the name itself. A crash does not get here: the kernel drops the names
+     * a dead spawn-started process owned (docs/43-service-registry.md). */
+    check(helix_service_unregister(SERVICE_NAME) == 0, "withdraw the service name before exiting");
     reset_device();
     printf("vblkdrv: %s\n", g_failed ? "FAIL" : "PASS");
     return g_failed;

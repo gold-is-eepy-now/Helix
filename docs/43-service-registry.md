@@ -66,7 +66,9 @@ kernel to confirm each check can fail.
   names are not tied to the registrant's right to remove them.
 - No notification when a name appears or changes; a client whose lookup fails must retry.
 - A flat namespace of eight names; no hierarchy, no per-user names.
-- The block service (`rsvc`) does not use the registry yet; the kernel shell still hands it
-  its channel at spawn.
+- Since 0.5.131 the block service uses it: `/bin/vblkdrv` registers `blk0` and the `rsvc` client looks
+  it up (docs/40-block-service.md). The register call needs INSPECT on the handle as well as DUPLICATE
+  (it reads the rights with `handle_inspect`); the driver's channel handle is granted both. The only
+  client is still the kernel shell, so no second ring-3 process has looked `blk0` up.
 - Checked under QEMU/TCG only. No deliberately broken kernel was built to prove each new check
   can fail.

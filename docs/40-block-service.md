@@ -16,10 +16,27 @@ Status: works under QEMU/TCG only (`rsvc` in `make test`). A service shape, not 
   and an unknown operation are refused, checks the service still works, and quits it. The driver
   resets the device and exits 0.
 
+## Registered by name (0.5.131)
+- The driver registers its channel handle as `blk0` (ceiling READ|WRITE) once the device handshake is
+  done, and checks that registering the same name again is refused. `rsvc` no longer uses the channel
+  it created: it polls `service_lookup("blk0")` (up to 10 s), checks the object is that channel and the
+  ceiling is READ|WRITE, and talks over what the registry returned.
+- Before the start `rsvc` checks nothing is registered under `blk0`. After the driver is gone it checks
+  the name is gone and the registry count is back to what it was: a clean quit withdraws the name
+  itself; after a crash the kernel drops it because the driver was a spawn-started process (docs/43).
+  A negative control (owner cleanup disabled) makes the crash-run check, the object count and the next
+  run's start check fail.
+- The channel handle given to the driver needs DUPLICATE and also INSPECT: the register call reads the
+  handle's rights with `handle_inspect`, which needs INSPECT. `svctest` never showed this because it
+  holds every right. This is a requirement of the existing syscall, left as it is.
+- Still true: it is the kernel shell that looks the name up, so this exercises the registry and the
+  owner cleanup with a real driver but does not yet show a second ring-3 client. No supervisor, no
+  restart, one name.
+
 ## What this does not give you
-- There is no service registry or name lookup: the kernel shell hands the channel over at spawn.
-  Handles still cannot be sent over a channel at run time, so a second client cannot find it.
-- One client at a time, and the client is kernel code, not a ring-3 process.
+- One client at a time, and the client is kernel code, not a ring-3 process. Since 0.5.131 the
+  client finds the channel by name (below), but the kernel shell still creates it and hands it to
+  the driver at spawn, and nothing but the kernel shell looks the name up yet.
 - No automatic restart: if the driver dies, the client times out (5 s) and that is all. The kernel shell command `rsvc recover` shows a manual recovery and restart (docs/42-crash-recovery.md).
   After a failed run the DMA frames are deliberately leaked (the device may still use them).
 - A sector costs 64 channel round trips: this is a protocol demonstration, not a fast path.

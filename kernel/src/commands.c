@@ -20,6 +20,7 @@
 #include "capability.h"
 #include "rust_glue.h"
 #include "channel.h"
+#include "service.h"
 #include "thread.h"
 #include "console.h"
 #include "cpu.h"
@@ -2223,6 +2224,24 @@ static bool rsvc_request(channel_t *ch, uint64_t op, uint64_t lba, uint64_t *sta
 
 static bool g_rsvc_quit_ok;
 
+/* The registry name the driver publishes its channel under (vblkdrv.c SERVICE_NAME). */
+#define RSVC_NAME "blk0"
+
+/* Find the service the way any client does: by name. The driver registers after its handshake, so
+ * poll for up to 10 s. Returns the channel with a reference held in *held (release it), or NULL. */
+static channel_t *rsvc_lookup(object_t **held, uint32_t *rights) {
+    for (int i = 0; i < 1000; i++) {
+        object_t *o = service_lookup(RSVC_NAME, rights);
+        if (o != NULL) {
+            if (object_type(o) != OBJECT_TYPE_CHANNEL) { object_release(o); return NULL; }
+            *held = o;
+            return (channel_t *)object_payload(o);
+        }
+        thread_sleep_ms(10);
+    }
+    return NULL;
+}
+
 static bool rsvc_client(channel_t *ch) {
     bool ok = true;
     uint64_t st = 99, w;
@@ -2380,17 +2399,48 @@ static int64_t rdrv_once(int mode) {
         uint32_t rights[4] = { OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
                                OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_INSPECT,
                                OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
-                               OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE };
+                               /* Registering a handle under a name needs DUPLICATE, and the register call
+                                * reads the handle's rights with handle_inspect, which needs INSPECT too. */
+                               OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_DUPLICATE |
+                                   OBJECT_RIGHT_INSPECT };
         int argn = serve ? 8 : (hs[2] != 0 ? 7 : 6);
         int nh = serve ? 4 : (hs[2] != 0 ? 3 : 2);
+        uint32_t names0 = service_count();
+        bool clean_start = true;
+        if (serve) {
+            uint32_t r0;
+            object_t *stale = service_lookup(RSVC_NAME, &r0);
+            clean_start = stale == NULL;
+            if (stale != NULL) object_release(stale);
+            if (mode == 1) kprintf("rsvc: no service is registered under %s before the driver starts: %s\n",
+                                   RSVC_NAME, clean_start ? "ok" : "FAILED");
+        }
         int64_t pid = usermode_spawn_async_from("/bin/vblkdrv", argn, av, kt, grant, rights, nh);
-        bool client_ok = true;
+        bool client_ok = clean_start;
         if (pid > 0 && serve) {
-            client_ok = mode == 2 ? rsvc_crash_client((channel_t *)object_payload(chobj))
-                                  : rsvc_client((channel_t *)object_payload(chobj));
+            /* The client is not handed the channel: it looks the service up by name, as a second
+             * process would (docs/43-service-registry.md). */
+            object_t *held = NULL;
+            uint32_t rr = 0;
+            channel_t *ch = rsvc_lookup(&held, &rr);
+            bool same = ch != NULL && held == chobj && rr == (OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE);
+            if (mode == 1) kprintf("rsvc: the name %s resolves to the service channel, read and write only: %s\n",
+                                   RSVC_NAME, same ? "ok" : "FAILED");
+            client_ok = same && (mode == 2 ? rsvc_crash_client(ch) : rsvc_client(ch)) && clean_start;
+            if (held != NULL) object_release(held);
             kprintf("rsvc: the client side %s\n", client_ok ? "PASS" : "FAIL");
         }
         if (pid > 0) st = usermode_wait((uint32_t)pid);
+        if (pid > 0 && serve) {
+            /* Clean quit: the driver unregistered. Crash: the kernel dropped the dead process's name. */
+            uint32_t r1;
+            object_t *left = service_lookup(RSVC_NAME, &r1);
+            bool gone = left == NULL && service_count() == names0;
+            if (left != NULL) object_release(left);
+            kprintf("rsvc: the service name is gone after the driver %s: %s\n",
+                    mode == 2 ? "crashed" : "exited", gone ? "ok" : "FAILED");
+            if (!gone) client_ok = false;
+        }
         if (pid > 0 && serve && mode == 1) kprintf("rsvc: the quit request is acknowledged: %s\n", g_rsvc_quit_ok ? "ok" : "FAILED");
         if (!client_ok) st = st == 0 ? 1 : st;
     }
