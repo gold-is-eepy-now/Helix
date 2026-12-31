@@ -460,6 +460,10 @@ model.
   exception. Machine-tested (`tests/shell-test.py`).
 - ✅ Input-device objects.
 
+**Helix Web (planned, 2026-12-31):** the audit and architecture proposal for a native HTTPS
+browser are in [docs/46-helix-web.md](docs/46-helix-web.md). Nothing in it is built; the first
+step is a sockets API for ring 3 (its M1).
+
 **M12 exit gate:** not passed. The native network stack still lacks a sockets
 API and several protocol features; HTTPS is not integrated; graphics and
 desktop functionality remain QEMU-focused and incomplete.
