@@ -353,6 +353,10 @@ Deferred on purpose, not done:
     names, rights ceiling per name; `/bin/svctest` finds a channel by name from a child that
     holds no handle to it. 0.5.128 added `AUTH_SVCREG`/`AUTH_SVCUSE` and release of a spawn-started
     process's names when it exits ([docs/43-service-registry.md](docs/43-service-registry.md)).
+  - Supervisor (0.5.132): `rsvc supervise` restarts a crashed block driver by itself within a per-call
+    budget and gives up when it is spent; frames, objects and names return to the start. A hung driver
+    is detected (name still registered) but cannot be stopped: no kill call, untested
+    ([docs/45-supervisor.md](docs/45-supervisor.md)).
   - Block service by name (0.5.131): `/bin/vblkdrv` registers its channel as `blk0` and the `rsvc`
     client looks it up instead of using the channel it made; the name is withdrawn on a clean quit and
     dropped by the kernel after a crash (checked, with a negative control). The client is still the

@@ -1056,6 +1056,16 @@ def main():
             check('rsvc recover: round 2 crash cleaned up', 'rsvc: round 2: crashed run exited with status 4110, frames and objects back to the start: ok', timeout=120)
             check('rsvc recover: round 2 restarted driver serves a full run', 'rsvc: round 2: the restarted driver serves the full client run, frames and objects unchanged: ok', timeout=120)
             check('rsvc recover: the kernel reports recovery passed', 'rsvc: recovery PASS', timeout=120)
+            ser.send("rsvc supervise\n")
+            check('rsup: the first driver answers a read', 'rsup: the first driver answers a read: ok', timeout=180)
+            check('rsup: the driver dies on the crash request and its name is dropped', 'rsup: the driver dies on the crash request and its name is dropped: ok', timeout=180)
+            check('rsup: the next request restarts the driver by itself', 'rsup: the next request restarts the driver by itself and is answered (restarts 1): ok', timeout=180)
+            check('rsup: a refused request costs no restart', 'rsup: a refused request is an answer, not a failure, and costs no restart: ok', timeout=180)
+            check('rsup: the restarted driver quits cleanly', 'rsup: the restarted driver quits cleanly (exit 0): ok', timeout=180)
+            check('rsup: a request that always kills the driver stops after 2 restarts', 'rsup: a request that kills the driver every time stops after 2 restarts: ok', timeout=180)
+            check('rsup: the last dead driver is reaped and its device stopped', 'rsup: the last dead driver is reaped and its device stopped (exit 4110): ok', timeout=180)
+            check('rsup: frames objects and names are back to the start', 'rsup: frames, objects and names are back to the start after both scenarios: ok', timeout=180)
+            check('rsup: the supervisor run passed', 'rsup: supervisor PASS', timeout=180)
             # The Rust part (docs/44-rust.md): built in unless the build was made with RUST=0.
             ser.send("rust\n")
             if os.environ.get("RUST", "1") == "0":

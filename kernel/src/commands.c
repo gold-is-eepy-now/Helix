@@ -2340,8 +2340,198 @@ static void cmd_rust(int argc, char **argv) {
     kprintf("rust: %s (%u checks, %d failed)\n", failed == 0 ? "PASS" : "FAIL", (unsigned)checks, failed);
 }
 
+/* ---- rsvc supervise: a supervisor that restarts the block driver by itself --------------------
+ * The shell commands above start the driver by hand each time. Here one `sup_t` owns the driver's
+ * capabilities and process; a client call that gets no reply makes the supervisor decide what
+ * happened and, if the driver died, recover the device, start a new one and retry (docs/45).
+ * How it decides: a dead spawn-started driver's name is dropped by the kernel, a hung driver's name
+ * stays registered. Dead -> restart (within a budget). Hung -> report it: there is no kill call
+ * yet, so a hung driver cannot be stopped. Hand-written glue; it repeats the start-up steps of
+ * rdrv_once on purpose (that function and its tests were left alone). */
+typedef struct {
+    uintptr_t dma;
+    object_t *bar, *buf, *irq, *chobj;
+    handle_t hs[3], chh;
+    int64_t pid;          /* > 0: a driver process exists (running, or dead and not yet reaped) */
+    bool down;            /* known dead, not yet reaped */
+    bool fresh;           /* just started: it has not registered its name yet, so wait for it */
+    uint32_t restarts;
+} sup_t;
+
+static bool sup_start(sup_t *s) {
+    uint32_t keep = s->restarts;
+    memset(s, 0, sizeof *s);
+    s->restarts = keep;
+    virtio_layout_t lay;
+    if (!virtio_probe_layout(0x1042u, 1, &lay)) { kprintf("rsup: no second virtio-blk device\n"); return false; }
+    uint32_t pages = (lay.span + 4095u) / 4096u;
+    s->dma = pmm_alloc_frames(4);
+    if (s->dma == 0) return false;
+    memset(vmm_phys_to_virt(s->dma), 0, 4 * 4096);
+    handle_table_t *kt = grant_table();
+    s->bar = device_region_create(lay.bar_phys, (uint64_t)pages * 4096u, true);
+    s->buf = device_region_create(s->dma, 4 * 4096, false);
+    if (s->bar != NULL) s->hs[0] = handle_create(kt, s->bar, OBJECT_RIGHT_ALL);
+    if (s->buf != NULL) s->hs[1] = handle_create(kt, s->buf, OBJECT_RIGHT_ALL);
+    if (lay.isr_off != 0 && lay.irq_line >= 1 && lay.irq_line <= 15) s->irq = irq_object_create(lay.irq_line);
+    if (s->irq != NULL) s->hs[2] = handle_create(kt, s->irq, OBJECT_RIGHT_ALL);
+    s->chobj = object_create(OBJECT_TYPE_CHANNEL, sizeof(channel_t), NULL);
+    if (s->chobj != NULL) s->chh = handle_create(kt, s->chobj, OBJECT_RIGHT_ALL);
+    if (s->hs[0] == 0 || s->hs[1] == 0 || s->hs[2] == 0 || s->chh == 0) return false;
+    char a1[21], a2[21], a3[21], a4[21], a5[21], a6[21];
+    devtest_dec(a1, lay.common_off); devtest_dec(a2, lay.notify_off); devtest_dec(a3, lay.notify_mult);
+    devtest_dec(a4, lay.device_off); devtest_dec(a5, pages); devtest_dec(a6, lay.isr_off);
+    const char *av[9] = { "/bin/vblkdrv", a1, a2, a3, a4, a5, a6, "3", NULL };
+    handle_t grant[4] = { s->hs[0], s->hs[1], s->hs[2], s->chh };
+    uint32_t rights[4] = { OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
+                           OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_INSPECT,
+                           OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE,
+                           OBJECT_RIGHT_READ | OBJECT_RIGHT_WRITE | OBJECT_RIGHT_DUPLICATE | OBJECT_RIGHT_INSPECT };
+    s->pid = usermode_spawn_async_from("/bin/vblkdrv", 8, av, kt, grant, rights, 4);
+    s->fresh = s->pid > 0;
+    return s->pid > 0;
+}
+
+/* Wait for the driver process, recover the device if it did not exit cleanly, give everything back.
+ * Returns the driver's exit status. */
+static int64_t sup_reap(sup_t *s) {
+    int64_t st = -1;
+    if (s->pid > 0) st = usermode_wait((uint32_t)s->pid);
+    bool recovered = false;
+    if (st != 0 && st != -1) recovered = virtio_quiesce(0x1042u, 1);   /* stop its DMA before the frames move */
+    handle_table_t *kt = grant_table();
+    for (int i = 0; i < 3; i++) if (s->hs[i] != 0) handle_close(kt, s->hs[i]);
+    if (s->chh != 0) handle_close(kt, s->chh);
+    if (s->chobj != NULL) object_release(s->chobj);
+    if (s->bar != NULL) object_release(s->bar);
+    if (s->buf != NULL) object_release(s->buf);
+    if (s->irq != NULL) object_release(s->irq);
+    if (s->dma != 0 && (st == 0 || recovered)) pmm_free_frames(s->dma, 4);
+    uint32_t keep = s->restarts;
+    memset(s, 0, sizeof *s);
+    s->restarts = keep;
+    return st;
+}
+
+static channel_t *sup_lookup_once(object_t **held) {
+    uint32_t r;
+    object_t *o = service_lookup(RSVC_NAME, &r);
+    if (o == NULL) return NULL;
+    if (object_type(o) != OBJECT_TYPE_CHANNEL) { object_release(o); return NULL; }
+    *held = o;
+    return (channel_t *)object_payload(o);
+}
+
+#define SUP_REPLY_MS 1500
+/* One request through the supervisor. `budget` is how many restarts this call may spend.
+ * Returns 0 (answered, *status set; a read that was accepted fills out[512] when out != NULL),
+ * -1 the driver is down and the budget is spent, -2 no reply but the name is still registered (hung),
+ * -3 a freshly started driver never registered. */
+static int sup_call(sup_t *s, uint64_t op, uint64_t lba, int budget, uint8_t *out, uint64_t *status) {
+    for (;;) {
+        if (s->down) {
+            if (budget-- <= 0) return -1;
+            (void)sup_reap(s);
+            if (!sup_start(s)) return -1;
+            s->restarts++;
+        }
+        object_t *held = NULL;
+        channel_t *ch = NULL;
+        if (s->fresh) {
+            uint32_t r;
+            ch = rsvc_lookup(&held, &r);
+            if (ch == NULL) return -3;
+            s->fresh = false;
+        } else {
+            ch = sup_lookup_once(&held);
+        }
+        if (ch == NULL) { s->down = true; continue; }
+        uint64_t st = 0, w = 0;
+        bool ok = channel_send_timeout(ch, (op << 60) | lba, 5000) && channel_recv_timeout(ch, &st, SUP_REPLY_MS);
+        if (ok && out != NULL && st == 0) {
+            for (int i = 0; ok && i < 64; i++) { ok = channel_recv_timeout(ch, &w, SUP_REPLY_MS); memcpy(out + i * 8, &w, 8); }
+        }
+        object_release(held);
+        if (ok) { *status = st; return 0; }
+        uint32_t r;
+        object_t *still = service_lookup(RSVC_NAME, &r);
+        if (still != NULL) { object_release(still); return -2; }
+        s->down = true;
+    }
+}
+
+static void cmd_rsvc_supervise(void) {
+    uint8_t want[512], got[512];
+    memset(want, 0, sizeof want);
+    memcpy(want, "HELIX-RING3-DRIVER-MARKER-0005", 30);
+    for (int i = 32; i < 512; i++) want[i] = (uint8_t)((i * 5 + 3) % 251);
+    sup_t s;
+    memset(&s, 0, sizeof s);
+    bool all = true;
+
+    /* Warm-up (pool growth is a one-off, see cmd_rsvc_recover), then count. */
+    uint64_t st = 0;
+    if (sup_start(&s)) (void)sup_call(&s, 3, 0, 0, NULL, &st);   /* read, then quit */
+    (void)sup_reap(&s);
+    uint64_t f0 = pmm_free_frame_count(), o0 = object_count();
+    uint32_t n0 = service_count();
+
+    /* Scenario A: a crash in the middle, the supervisor restarts the driver, the client only retries. */
+    if (!sup_start(&s)) { kprintf("rsup: could not start the driver\n"); return; }
+    int r = sup_call(&s, 1, 5, 0, got, &st);
+    bool a = r == 0 && st == 0 && memcmp(got, want, 512) == 0;
+    kprintf("rsup: the first driver answers a read: %s\n", a ? "ok" : "FAILED");
+    all = all && a;
+
+    r = sup_call(&s, 4, 0, 0, NULL, &st);                    /* crash hook, no restarts allowed */
+    uint32_t rtmp;
+    object_t *o = service_lookup(RSVC_NAME, &rtmp);
+    a = r == -1 && o == NULL && s.down;
+    if (o != NULL) object_release(o);
+    kprintf("rsup: the driver dies on the crash request and its name is dropped: %s\n", a ? "ok" : "FAILED");
+    all = all && a;
+
+    memset(got, 0, sizeof got);
+    r = sup_call(&s, 1, 5, 2, got, &st);                     /* one restart is needed, two are allowed */
+    a = r == 0 && st == 0 && memcmp(got, want, 512) == 0 && s.restarts == 1;
+    kprintf("rsup: the next request restarts the driver by itself and is answered (restarts %u): %s\n",
+            (unsigned)s.restarts, a ? "ok" : "FAILED");
+    all = all && a;
+
+    r = sup_call(&s, 1, 5000000, 2, NULL, &st);
+    a = r == 0 && st == 1 && s.restarts == 1;
+    kprintf("rsup: a refused request is an answer, not a failure, and costs no restart: %s\n", a ? "ok" : "FAILED");
+    all = all && a;
+
+    r = sup_call(&s, 3, 0, 0, NULL, &st);
+    int64_t ex = sup_reap(&s);
+    a = r == 0 && st == 0 && ex == 0;
+    kprintf("rsup: the restarted driver quits cleanly (exit %lld): %s\n", (long long)ex, a ? "ok" : "FAILED");
+    all = all && a;
+
+    /* Scenario B: a driver that crashes on every request. The budget runs out and the supervisor gives up. */
+    s.restarts = 0;
+    if (!sup_start(&s)) { kprintf("rsup: could not start the driver\n"); return; }
+    r = sup_call(&s, 4, 0, 2, NULL, &st);
+    a = r == -1 && s.restarts == 2;
+    kprintf("rsup: a request that kills the driver every time stops after 2 restarts: %s\n", a ? "ok" : "FAILED");
+    all = all && a;
+    ex = sup_reap(&s);
+    a = ex != 0 && ex != -1;
+    kprintf("rsup: the last dead driver is reaped and its device stopped (exit %lld): %s\n", (long long)ex, a ? "ok" : "FAILED");
+    all = all && a;
+
+    uint64_t f1 = pmm_free_frame_count(), o1 = object_count();
+    a = f1 == f0 && o1 == o0 && service_count() == n0;
+    kprintf("rsup: frames, objects and names are back to the start after both scenarios: %s\n", a ? "ok" : "FAILED");
+    if (f1 != f0) kprintf("rsup: frames before %llu after %llu\n", (unsigned long long)f0, (unsigned long long)f1);
+    all = all && a;
+    kprintf("rsup: supervisor %s\n", all ? "PASS" : "FAIL");
+}
+
 static void cmd_rsvc(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "recover") == 0) { cmd_rsvc_recover(); return; }
+    if (argc > 1 && strcmp(argv[1], "supervise") == 0) { cmd_rsvc_supervise(); return; }
     rdrv_run(true);
 }
 
