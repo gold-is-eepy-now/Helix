@@ -80,6 +80,7 @@ enum {
     SYSCALL_SERVICE_REGISTER,    /* service_register(name, handle, rights) -> 0 or -1; needs DUPLICATE on handle; docs/43 */
     SYSCALL_SERVICE_LOOKUP,      /* service_lookup(name, rights) -> new handle or -1; docs/43 */
     SYSCALL_SERVICE_UNREGISTER,  /* service_unregister(name) -> 0 or -1; docs/43 */
+    SYSCALL_SOCKET,              /* socket(op, ...): 57, every TCP socket operation; docs/47 */
 };
 
 /* Numbers are append-only: user programs (libhelix.h) depend on them. */

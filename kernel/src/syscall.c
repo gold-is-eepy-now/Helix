@@ -27,6 +27,7 @@
 #include "panic.h"
 #include "syscall.h"
 #include "service.h"
+#include "socket.h"
 #include "klog.h"
 #include "thread.h"
 #include "time.h"
@@ -95,6 +96,7 @@ static uint64_t handle_channel_recv_handle(uint64_t a1, uint64_t a2, uint64_t a3
 static uint64_t handle_service_register(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_service_lookup(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_service_unregister(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
+static uint64_t handle_socket(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_fd_close(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 static uint64_t handle_lseek(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7);
 
@@ -133,6 +135,7 @@ void syscall_init(void) {
     syscall_table[SYSCALL_SERVICE_REGISTER] = handle_service_register;
     syscall_table[SYSCALL_SERVICE_LOOKUP] = handle_service_lookup;
     syscall_table[SYSCALL_SERVICE_UNREGISTER] = handle_service_unregister;
+    syscall_table[SYSCALL_SOCKET] = handle_socket;
     syscall_table[SYSCALL_HANDLE_CREATE] = handle_handle_create;
     syscall_table[SYSCALL_HANDLE_CLOSE]  = handle_handle_close;
     syscall_table[SYSCALL_HANDLE_DUPLICATE] = handle_handle_duplicate;
@@ -421,6 +424,13 @@ static uint64_t handle_service_unregister(uint64_t a1, uint64_t a2, uint64_t a3,
     char name[SERVICE_NAME_MAX];
     if (!usermem_copy_str(name, sizeof name, a1)) return UINT64_MAX;
     return service_unregister(name) ? 0 : UINT64_MAX;
+}
+
+/* SYS_SOCKET(op, ...): every socket operation, so the table spends one slot (socket.h). */
+static uint64_t handle_socket(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a6; (void)a7;
+    if (!usermode_is_active()) return UINT64_MAX;
+    return socket_syscall(a1, a2, a3, a4, a5);
 }
 
 /* Disabled. This used to turn a global object id from user space into a handle with any
@@ -857,7 +867,7 @@ static uint64_t authority_needed(uint64_t nr) {
     case SYSCALL_STAT: case SYSCALL_LISTDIR:                    return AUTH_RPATH;
     case SYSCALL_TRUNCATE:                                      return AUTH_WPATH;
     case SYSCALL_MKDIR: case SYSCALL_UNLINK: case SYSCALL_RMDIR: return AUTH_CPATH;
-    case SYSCALL_NET_PING: case SYSCALL_NET_RESOLVE:            return AUTH_INET;
+    case SYSCALL_NET_PING: case SYSCALL_NET_RESOLVE: case SYSCALL_SOCKET: return AUTH_INET;
     case SYSCALL_READ_INPUT:                                    return AUTH_INPUT;
     case SYSCALL_SPAWN: case SYSCALL_EXECVE: case SYSCALL_WAIT: return AUTH_PROC;
     case SYSCALL_OBJECT_COUNT:                                  return AUTH_INFO;

@@ -57,7 +57,7 @@ object_t *object_create(object_type_t type, size_t payload_size,
      * could never have returned an object. */
     bool creatable = type > OBJECT_TYPE_NONE &&
                      (type <= OBJECT_TYPE_CAPABILITY || type == OBJECT_TYPE_DEVICE_REGION || type == OBJECT_TYPE_IRQ || type == OBJECT_TYPE_IOPORT ||
-                      type == OBJECT_TYPE_INPUT_DEVICE);
+                      type == OBJECT_TYPE_INPUT_DEVICE || type == OBJECT_TYPE_SOCKET);
     if (!g_initialized || !creatable || g_next_object_id == 0) {
         return NULL;
     }

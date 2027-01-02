@@ -26,7 +26,7 @@
 #define AUTH_RPATH  0x01ULL   /* open for read, stat, listdir */
 #define AUTH_WPATH  0x02ULL   /* open for write/create/truncate, truncate */
 #define AUTH_CPATH  0x04ULL   /* mkdir, unlink, rmdir */
-#define AUTH_INET   0x08ULL   /* net_ping, net_resolve */
+#define AUTH_INET   0x08ULL   /* net_ping, net_resolve, socket */
 #define AUTH_INPUT  0x10ULL   /* read_input: the console keyboard */
 #define AUTH_PROC   0x20ULL   /* spawn, execve, wait */
 #define AUTH_INFO   0x40ULL   /* object_count */

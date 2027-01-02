@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 BUILD_DIR = os.environ.get("BUILD_DIR", "build")
@@ -778,6 +779,68 @@ def main():
         # connect must fail cleanly rather than hang the shell. The success path is checked by hand.
         ser.send("tcpget 10.0.2.2 9 /\n")
         check("tcpget reports a failed connect to a closed port", "tcpget: connect to 10.0.2.2:9 failed", timeout=60)
+        # Ring-3 sockets (docs/47): a small host server the guest reaches as 10.0.2.2:17090.
+        def sock_peer(conn):
+            conn.settimeout(120)
+            f = conn.makefile("rb")
+            try:
+                while True:
+                    cmd = f.readline().split()
+                    if not cmd:
+                        break
+                    if cmd[0] == b"order":
+                        n = int(cmd[1])
+                        time.sleep((2 - n) * 0.7 + 0.2)
+                        conn.sendall(b"reply %d\n" % n)
+                    elif cmd[0] == b"bulk":
+                        conn.sendall(bytes((i * 7 + 3) & 0xFF for i in range(262144)))
+                        break
+                    elif cmd[0] == b"sink":
+                        total = 0
+                        for b in f.read(65536):
+                            total = (total * 31 + b) & 0xFFFFFFFF
+                        conn.sendall(b"sum %d\n" % total)
+            except OSError as e:
+                print(f"[shell-test] socket peer: {e}")
+            finally:
+                f.close()
+                conn.close()
+
+        sock_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock_srv.bind(("127.0.0.1", 17090))
+        sock_srv.listen(32)
+
+        def sock_accept():
+            while True:
+                try:
+                    conn, _ = sock_srv.accept()
+                except OSError:
+                    return
+                threading.Thread(target=sock_peer, args=(conn,), daemon=True).start()
+
+        threading.Thread(target=sock_accept, daemon=True).start()
+        ser.send("exec /bin/socktest 17090\n")
+        check("ring-3 sockets: three connections at once deliver replies as they arrive",
+              "poll delivers the replies in the order they arrive: ok", timeout=120)
+        check("ring-3 sockets: a 256 KiB download is intact", "every byte arrives in order: ok", timeout=180)
+        check("ring-3 sockets: a 64 KiB upload is intact", "the host received the same bytes: ok", timeout=180)
+        check("ring-3 sockets: AUTH_INET is required", "without AUTH_INET no socket can be made: ok", timeout=60)
+        check("ring-3 sockets: every check passes", "socktest: PASS", timeout=60)
+        # All 16 slots, left open at exit; a second run only gets 16 again if exit freed them.
+        ser.send("exec /bin/socktest 17090 slots\n")
+        check("ring-3 sockets: sixteen connections fit", "open connections before the kernel refused: 16", timeout=120)
+        ser.send("exec /bin/socktest 17090 slots\n")
+        before = "open connections before the kernel refused: 16"
+        deadline = time.time() + 120
+        while ser.text().count(before) < 2 and time.time() < deadline:
+            ser.sock.settimeout(0.3)
+            try:
+                ser.raw += ser.sock.recv(65536)
+            except socket.timeout:
+                continue
+        check_true("ring-3 sockets: exit closes a process's sockets", ser.text().count(before) >= 2)
+
         # TCP passive open: the kernel listens on 7070; the host connects through the hostfwd rule.
         ser.send("tcplisten 7070\n")
         check("tcplisten starts listening", "tcplisten: listening on port 7070", timeout=60)

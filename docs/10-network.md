@@ -154,7 +154,7 @@ machine. This is **not an HTTPS implementation**:
      `netdrop 0` turns the test drop off.
    Not done: no SACK, so a go-back resends data the peer already has; no window scaling,
    timestamps, or NewReno partial-ACK handling beyond the go-back; a listen backlog (a SYN
-   that arrives while the slot is busy is dropped and retried by the peer); no sockets API;
+   that arrives while the slot is busy is dropped and retried by the peer); sockets for ring 3 are client-only (docs/47-sockets.md);
    no zero-window persist timer of its own; and no TIME_WAIT. Only one open at a time is
    tested.
 

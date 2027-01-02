@@ -11,7 +11,7 @@
 
 #include <stdint.h>
 
-#define NET_TCP_CONNS 4
+#define NET_TCP_CONNS 16
 #define NET_TCP_LISTENERS 4
 
 /* Start listening on a local port. Returns a listener id, or -1 if the port is already
@@ -48,6 +48,20 @@ int net_tcp_recv(int conn, uint8_t *buf, uint32_t cap, uint32_t timeout_ms);
 
 /* Send FIN, wait briefly for the peer's FIN, and free the slot. */
 void net_tcp_close(int conn);
+
+/* Nonblocking forms, used by the socket object (socket.c). connect_start sends the SYN and
+ * returns a connection id or -1; connect_poll returns 1 established, 0 waiting, -1 refused.
+ * recv_nb returns bytes, 0 (peer closed), -1 (reset) or NET_TCP_AGAIN. None frees the slot:
+ * net_tcp_close does. */
+#define NET_TCP_AGAIN       (-2)
+#define NET_TCP_ST_READABLE 1u
+#define NET_TCP_ST_WRITABLE 2u
+#define NET_TCP_ST_ERROR    4u
+#define NET_TCP_ST_CLOSED   8u
+int net_tcp_connect_start(const uint8_t ip[4], uint16_t port);
+int net_tcp_connect_poll(int conn);
+int net_tcp_recv_nb(int conn, uint8_t *buf, uint32_t cap);
+uint32_t net_tcp_status(int conn);
 
 /* Called by net_ip_input for each TCP segment. dst is our address. */
 void net_tcp_input(const uint8_t src[4], const uint8_t dst[4], const uint8_t *seg, uint16_t len);

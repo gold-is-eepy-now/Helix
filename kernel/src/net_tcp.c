@@ -28,10 +28,14 @@ static int net_tcp_accept_locked(int listener, uint32_t timeout_ms);
 static int net_tcp_send_locked(int id, const uint8_t *data, uint32_t len, uint32_t timeout_ms);
 static int net_tcp_recv_locked(int id, uint8_t *buf, uint32_t cap, uint32_t timeout_ms);
 static void net_tcp_close_locked(int id);
+static int net_tcp_connect_start_locked(const uint8_t ip[4], uint16_t port);
+static int net_tcp_connect_poll_locked(int id);
+static int net_tcp_recv_nb_locked(int id, uint8_t *buf, uint32_t cap);
+static uint32_t net_tcp_status_locked(int id);
 
 #define TCP_HLEN       20
 #define TCP_MSS        1400         /* payload per segment: fits one frame with headers */
-#define TCP_RX_BUF     8192         /* receive ring per connection; also the window we offer */
+#define TCP_RX_BUF     16384         /* receive ring per connection; also the window we offer */
 #define TCP_RTO_MS     1000         /* retransmission timeout */
 #define TCP_MAX_RETRY  5
 #define TCP_CONNECT_RETRY_MS 1000
@@ -59,6 +63,7 @@ typedef struct {
     bool passive;          /* created by a listener, not by connect() */
     bool accepted;         /* handed to accept() */
     uint64_t created_ms;   /* when a passive connection started its handshake */
+    uint64_t next_syn_ms;  /* active open: when to send the SYN again */
     uint8_t peer_ip[4];
     uint16_t peer_port;
     uint16_t local_port;
@@ -201,7 +206,7 @@ static uint32_t next_iss(void) {
     return g_iss_seed;
 }
 
-static int net_tcp_connect_locked(const uint8_t ip[4], uint16_t port, uint32_t timeout_ms) {
+static int net_tcp_connect_start_locked(const uint8_t ip[4], uint16_t port) {
     if (!net_ready()) return -1;
     int id = -1;
     for (int i = 0; i < NET_TCP_CONNS; i++) {
@@ -225,21 +230,39 @@ static int net_tcp_connect_locked(const uint8_t ip[4], uint16_t port, uint32_t t
     c->rx_count = 0;
     init_congestion(c);
 
-    uint64_t start = time_uptime_ms();
-    uint64_t next_syn = start;
-    for (;;) {
+    send_segment(c, F_SYN, c->iss, NULL, 0);
+    c->next_syn_ms = time_uptime_ms() + TCP_CONNECT_RETRY_MS;
+    return id;
+}
+
+/* One step of an active open: drain the card, resend the SYN when due.
+ * 1 established, 0 still waiting, -1 refused or not a connection. Does not free the slot. */
+static int net_tcp_connect_poll_locked(int id) {
+    tcp_conn_t *c = conn_at(id);
+    if (!c) return -1;
+    net_poll();
+    if (c->state == TC_SYN_SENT) {
         uint64_t now = time_uptime_ms();
-        if (now >= next_syn) {
+        if (now >= c->next_syn_ms) {
             send_segment(c, F_SYN, c->iss, NULL, 0);
-            next_syn = now + TCP_CONNECT_RETRY_MS;
+            c->next_syn_ms = now + TCP_CONNECT_RETRY_MS;
         }
-        net_poll();
-        if (c->state == TC_ESTABLISHED) return id;
-        if (c->state == TC_RESET || c->state == TC_FREE) break;
-        if (now - start >= timeout_ms) break;
+        return 0;
+    }
+    return c->state == TC_RESET || c->state == TC_FREE ? -1 : 1;
+}
+
+static int net_tcp_connect_locked(const uint8_t ip[4], uint16_t port, uint32_t timeout_ms) {
+    int id = net_tcp_connect_start_locked(ip, port);
+    if (id < 0) return -1;
+    uint64_t start = time_uptime_ms();
+    for (;;) {
+        int r = net_tcp_connect_poll_locked(id);
+        if (r == 1) return id;
+        if (r < 0 || time_uptime_ms() - start >= timeout_ms) break;
     }
     klog_note(KLOG_INPUT, "[net] TCP connect to port %u failed\n", port);
-    free_conn(c);
+    free_conn(&g_conns[id]);
     return -1;
 }
 
@@ -357,41 +380,64 @@ static int net_tcp_send_locked(int id, const uint8_t *data, uint32_t len, uint32
     return (int)len;
 }
 
-static int net_tcp_recv_locked(int id, uint8_t *buf, uint32_t cap, uint32_t timeout_ms) {
+/* Move waiting bytes to buf and reopen the window. Call only with rx_count > 0. */
+static int take_rx(tcp_conn_t *c, uint8_t *buf, uint32_t cap) {
+    uint32_t n = c->rx_count < cap ? c->rx_count : cap;
+    for (uint32_t i = 0; i < n; i++) buf[i] = c->rx[(c->rx_head + i) % TCP_RX_BUF];
+    c->rx_head = (c->rx_head + n) % TCP_RX_BUF;
+    c->rx_count -= n;
+    /* Freed space: tell the peer the window opened. Without this a peer that
+     * filled our window waits for its probe timer, and the stall outlasts timeouts. */
+    if (c->state == TC_ESTABLISHED || c->state == TC_CLOSE_WAIT) {
+        send_segment(c, F_ACK, c->snd_nxt, NULL, 0);
+    }
+    return (int)n;
+}
+
+static int net_tcp_recv_nb_locked(int id, uint8_t *buf, uint32_t cap) {
     tcp_conn_t *c = conn_at(id);
     if (!c) return -1;
+    net_poll();
+    if (c->rx_count > 0) return take_rx(c, buf, cap);
+    if (c->state == TC_CLOSE_WAIT || c->state == TC_FIN_WAIT) return 0;   /* peer closed */
+    if (c->state == TC_RESET || c->state == TC_FREE) return -1;
+    return NET_TCP_AGAIN;
+}
+
+static int net_tcp_recv_locked(int id, uint8_t *buf, uint32_t cap, uint32_t timeout_ms) {
     uint64_t start = time_uptime_ms();
     for (;;) {
-        if (c->rx_count > 0) {
-            uint32_t n = c->rx_count < cap ? c->rx_count : cap;
-            for (uint32_t i = 0; i < n; i++) buf[i] = c->rx[(c->rx_head + i) % TCP_RX_BUF];
-            c->rx_head = (c->rx_head + n) % TCP_RX_BUF;
-            c->rx_count -= n;
-            /* Freed space: tell the peer the window opened. Without this a peer that
-             * filled our window waits for its probe timer, and the stall outlasts timeouts. */
-            if (c->state == TC_ESTABLISHED || c->state == TC_CLOSE_WAIT) {
-                send_segment(c, F_ACK, c->snd_nxt, NULL, 0);
-            }
-            return (int)n;
-        }
-        if (c->state == TC_CLOSE_WAIT || c->state == TC_FIN_WAIT) return 0;   /* peer closed */
-        if (c->state == TC_RESET || c->state == TC_FREE) return -1;
-        net_poll();
+        int r = net_tcp_recv_nb_locked(id, buf, cap);
+        if (r != NET_TCP_AGAIN) return r;
         if (time_uptime_ms() - start >= timeout_ms) return -1;
     }
+}
+
+static uint32_t net_tcp_status_locked(int id) {
+    tcp_conn_t *c = conn_at(id);
+    if (!c) return NET_TCP_ST_ERROR;
+    net_poll();
+    uint32_t st = 0;
+    if (c->rx_count > 0) st |= NET_TCP_ST_READABLE;
+    if (c->state == TC_ESTABLISHED) st |= NET_TCP_ST_WRITABLE;
+    if (c->state == TC_CLOSE_WAIT) st |= NET_TCP_ST_WRITABLE | NET_TCP_ST_READABLE | NET_TCP_ST_CLOSED;
+    if (c->state == TC_RESET) st |= NET_TCP_ST_ERROR;
+    return st;
 }
 
 static void net_tcp_close_locked(int id) {
     tcp_conn_t *c = conn_at(id);
     if (!c) return;
     if (c->state == TC_ESTABLISHED || c->state == TC_CLOSE_WAIT) {
+        bool peer_done = c->state == TC_CLOSE_WAIT;   /* its FIN already arrived: only our ACK is due */
         send_segment(c, F_FIN | F_ACK, c->snd_nxt, NULL, 0);
         c->snd_nxt++;                       /* the FIN takes one sequence number */
         if (seq_after(c->snd_nxt, c->snd_max)) c->snd_max = c->snd_nxt;
         c->state = TC_FIN_WAIT;
         uint64_t start = time_uptime_ms();
         /* Wait briefly for the peer's FIN, which closes our side cleanly. */
-        while (c->state == TC_FIN_WAIT && time_uptime_ms() - start < 1000) net_poll();
+        while (c->state == TC_FIN_WAIT && !(peer_done && c->snd_una == c->snd_nxt) &&
+               time_uptime_ms() - start < 1000) net_poll();
     }
     free_conn(c);
 }
@@ -611,4 +657,32 @@ void net_tcp_close(int id) {
     net_lock();
     net_tcp_close_locked(id);
     net_unlock();
+}
+
+int net_tcp_connect_start(const uint8_t ip[4], uint16_t port) {
+    net_lock();
+    int r = net_tcp_connect_start_locked(ip, port);
+    net_unlock();
+    return r;
+}
+
+int net_tcp_connect_poll(int id) {
+    net_lock();
+    int r = net_tcp_connect_poll_locked(id);
+    net_unlock();
+    return r;
+}
+
+int net_tcp_recv_nb(int id, uint8_t *buf, uint32_t cap) {
+    net_lock();
+    int r = net_tcp_recv_nb_locked(id, buf, cap);
+    net_unlock();
+    return r;
+}
+
+uint32_t net_tcp_status(int id) {
+    net_lock();
+    uint32_t r = net_tcp_status_locked(id);
+    net_unlock();
+    return r;
 }

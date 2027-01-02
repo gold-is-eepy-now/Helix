@@ -429,7 +429,7 @@ model.
 - 🚧 Network-interface objects and a partial native network stack:
   e1000, Ethernet, ARP, IPv4, ICMP, UDP, DNS, DHCP, TCP client and listener,
   and TCP loss recovery/congestion control. The TCP implementation has no
-  SACK, window scaling, TIME_WAIT or sockets API. The HTTP/1.1 client supports
+  SACK, window scaling or TIME_WAIT, and ring-3 sockets are client-only. The HTTP/1.1 client supports
   plain HTTP only; the desktop Browser renders text, numbered links and basic
   BMP/PPM images. Network and browser paths are QEMU-tested; physical NIC
   support is not claimed. See [docs/10-network.md](docs/10-network.md).
@@ -462,9 +462,11 @@ model.
 
 **Helix Web (planned, 2026-12-31):** the audit and architecture proposal for a native HTTPS
 browser are in [docs/46-helix-web.md](docs/46-helix-web.md). Nothing in it is built; the first
-step is a sockets API for ring 3 (its M1).
+step is a sockets API for ring 3 (its M1). First slice in 0.5.133: client TCP sockets behind one
+system call (57) with multi-socket poll, 16 connections; send still blocks, no ring-3 listen
+([docs/47-sockets.md](docs/47-sockets.md)).
 
-**M12 exit gate:** not passed. The native network stack still lacks a sockets
+**M12 exit gate:** not passed. The native network stack still lacks a complete sockets
 API and several protocol features; HTTPS is not integrated; graphics and
 desktop functionality remain QEMU-focused and incomplete.
 

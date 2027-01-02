@@ -78,6 +78,8 @@ extern const uint8_t user_blob_svctest_start[];
 extern const uint8_t user_blob_svctest_end[];
 extern const uint8_t user_blob_svcchild_start[];
 extern const uint8_t user_blob_svcchild_end[];
+extern const uint8_t user_blob_socktest_start[];
+extern const uint8_t user_blob_socktest_end[];
 extern const uint8_t user_blob_authtest_start[];
 extern const uint8_t user_blob_authtest_end[];
 extern const uint8_t user_blob_anstest_start[];
@@ -122,6 +124,7 @@ static const userprog_t g_progs[] = {
     { "xferchild", "/bin/xferchild", user_blob_xferchild_start, user_blob_xferchild_end },
     { "svctest", "/bin/svctest", user_blob_svctest_start, user_blob_svctest_end },
     { "svcchild", "/bin/svcchild", user_blob_svcchild_start, user_blob_svcchild_end },
+    { "socktest", "/bin/socktest", user_blob_socktest_start, user_blob_socktest_end },
     { "anstest", "/bin/anstest", user_blob_anstest_start, user_blob_anstest_end },
 };
 

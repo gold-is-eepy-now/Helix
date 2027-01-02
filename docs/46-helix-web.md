@@ -107,7 +107,8 @@ in the brief is followed here: foundations first (sockets, then authenticated TL
 ## 4. Milestone checklist
 
 - [x] **M0** audit (this document).
-- [ ] **M1** sockets: `OBJECT_TYPE_SOCKET`, multiplexed syscall, nonblocking and poll, more TCP
+- [ ] **M1** sockets (first slice done in 0.5.133, docs/47: client sockets and poll; nonblocking send,
+  ring-3 listen, and the refused/timeout/reset tests are still open): `OBJECT_TYPE_SOCKET`, multiplexed syscall, nonblocking and poll, more TCP
   connections and a larger window, host-driven tests (several simultaneous connections, refused
   connection, timeout, peer close, large transfer), `AUTH_INET` enforcement.
 - [ ] **M1.5** libc growth and a kernel entropy source (prerequisites for M2).

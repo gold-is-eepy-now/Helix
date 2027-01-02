@@ -259,6 +259,43 @@ static inline int helix_service_unregister(const char *name)
 {
     return helix_syscall(SYS_SERVICE_UNREGISTER, (uint64_t)(uintptr_t)name, 0, 0, 0, 0, 0, 0) == UINT64_MAX ? -1 : 0;
 }
+/* TCP sockets (kernel/src/socket.h, docs/47). One system call, an operation number first.
+ * Addresses are IPv4 with the first octet in the top byte. -1 is failure, -2 "not yet". */
+#define SYS_SOCKET 57
+#define HELIX_POLL_IN  1u
+#define HELIX_POLL_OUT 2u
+#define HELIX_POLL_ERR 4u
+#define HELIX_POLL_HUP 8u
+typedef struct { uint32_t handle; uint16_t events; uint16_t revents; } helix_sock_poll_t;
+
+/* A new socket handle, or 0. */
+static inline handle_t helix_sock_create(void)
+{
+    uint64_t r = helix_syscall(SYS_SOCKET, 1, 0, 0, 0, 0, 0, 0);
+    return r == UINT64_MAX ? 0 : (handle_t)r;
+}
+static inline int64_t helix_sock_connect(handle_t s, uint32_t ip, uint16_t port, uint32_t timeout_ms)
+{
+    return (int64_t)helix_syscall(SYS_SOCKET, 2, s, ip, port, timeout_ms, 0, 0);
+}
+static inline int64_t helix_sock_send(handle_t s, const void *buf, size_t len, uint32_t timeout_ms)
+{
+    __asm__ volatile("" ::: "memory");    /* the kernel reads *buf */
+    return (int64_t)helix_syscall(SYS_SOCKET, 3, s, (uint64_t)(uintptr_t)buf, len, timeout_ms, 0, 0);
+}
+static inline int64_t helix_sock_recv(handle_t s, void *buf, size_t cap, uint32_t timeout_ms)
+{
+    int64_t r = (int64_t)helix_syscall(SYS_SOCKET, 4, s, (uint64_t)(uintptr_t)buf, cap, timeout_ms, 0, 0);
+    __asm__ volatile("" ::: "memory");    /* the kernel wrote *buf */
+    return r;
+}
+static inline int64_t helix_sock_poll(helix_sock_poll_t *e, uint32_t count, uint32_t timeout_ms)
+{
+    __asm__ volatile("" ::: "memory");
+    int64_t r = (int64_t)helix_syscall(SYS_SOCKET, 5, (uint64_t)(uintptr_t)e, count, timeout_ms, 0, 0, 0);
+    __asm__ volatile("" ::: "memory");
+    return r;
+}
 static inline int helix_pledge(uint64_t keep)
 {
     return helix_syscall(SYS_PLEDGE, keep, 0, 0, 0, 0, 0, 0) == UINT64_MAX ? -1 : 0;
